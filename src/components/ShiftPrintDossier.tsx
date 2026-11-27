@@ -42,7 +42,7 @@ export function ShiftPrintDossier({
     <div className="print-only p-4 text-[#0a101a]">
       <div className="flex items-start justify-between border-b-2 border-[#0a101a] pb-3">
         <div>
-          <p className="font-mono-tech text-[10px] font-bold uppercase tracking-widest text-[#0891b2]">
+          <p className="font-mono-tech text-[10px] font-bold uppercase tracking-widest text-[#0b4f9e]">
             {PLANT_METADATA.plantId} · {PLANT_METADATA.cellId} · {PLANT_METADATA.standard}
           </p>
           <h1 className="font-display mt-1 text-xl font-bold">{t.printDossierTitle}</h1>

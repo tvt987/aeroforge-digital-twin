@@ -25,7 +25,7 @@ export function VietQrDisplay({
 
   return (
     <div className="flex flex-col items-center gap-2.5">
-      <div className="flex h-[248px] w-[224px] items-center justify-center overflow-hidden rounded-lg border border-[var(--border-strong)] bg-white p-2 shadow-sm">
+      <div className="flex h-[248px] w-[224px] items-center justify-center overflow-hidden rounded-[4px] border border-[var(--border-strong)] bg-white p-2">
         {useOffline ? (
           <QrSvg
             value={emvPayload}
@@ -48,7 +48,7 @@ export function VietQrDisplay({
       </div>
 
       <div
-        className="flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5 font-mono-tech text-[10px]"
+        className="grid w-full grid-cols-2 gap-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5 font-mono-tech text-[9px]"
         role="group"
         aria-label="VietQR render mode"
       >
@@ -60,9 +60,9 @@ export function VietQrDisplay({
             setLiveError(false);
             setMode('live');
           }}
-          className={`rounded px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+          className={`rounded-[3px] px-1.5 py-1.5 text-center font-bold leading-tight transition-colors cursor-pointer ${
             !useOffline
-              ? 'bg-[var(--cyan)] text-[#041016]'
+              ? 'bg-[var(--cobalt)] text-[var(--on-cobalt)]'
               : 'text-[var(--muted)] hover:text-[var(--ink)]'
           }`}
         >
@@ -73,9 +73,9 @@ export function VietQrDisplay({
           data-testid="vietqr-mode-offline"
           aria-pressed={useOffline}
           onClick={() => setMode('offline')}
-          className={`rounded px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+          className={`rounded-[3px] px-1.5 py-1.5 text-center font-bold leading-tight transition-colors cursor-pointer ${
             useOffline
-              ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
+              ? 'bg-[var(--amber)] text-[var(--on-amber)]'
               : 'text-[var(--muted)] hover:text-[var(--ink)]'
           }`}
         >

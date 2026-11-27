@@ -1,72 +1,115 @@
 @import "tailwindcss";
 
 :root,
-[data-theme="dark"] {
-  --bg: #070a0f;
-  --bg-subtle: #0b1018;
-  --surface: #0e141f;
-  --surface-elevated: #131c2b;
-  --surface-hover: #1a2538;
-  --border: #1e2b3e;
-  --border-strong: #2d3f59;
-  --ink: #f1f5f9;
-  --ink-secondary: #b5c3d6;
-  --muted: #7688a1;
+[data-theme="light"] {
+  /* Precision Daylight Engineering CAD — Siemens MindSphere / 3DEXPERIENCE Palette */
+  --bg: #eef2f6;
+  --bg-subtle: #f8fafc;
+  --bg-inset: #e3e9f1;
+  --surface: #ffffff;
+  --surface-elevated: #f3f6fa;
+  --surface-hover: #e8eef6;
+  --border: #cbd5e1;
+  --border-strong: #94a3b8;
+  --ink: #0f172a;
+  --ink-secondary: #334155;
+  --muted: #52627a;
 
-  --cyan: #06b6d4;
-  --cyan-bright: #22d3ee;
-  --cyan-soft: rgba(6, 182, 212, 0.14);
+  /* Precision Blueprint Cobalt Primary */
+  --cobalt: #0b4f9e;
+  --cobalt-bright: #094184;
+  --cobalt-soft: rgba(11, 79, 158, 0.085);
+  --cobalt-border: rgba(11, 79, 158, 0.36);
+  --on-cobalt: #ffffff;
+
+  /* Semantic aliases mapped to Blueprint Cobalt in Daylight CAD */
+  --cyan: #0b4f9e;
+  --cyan-bright: #094184;
+  --cyan-soft: rgba(11, 79, 158, 0.085);
+
+  /* Safety Telemetry Amber */
+  --amber: #d97706;
+  --amber-bright: #b45309;
+  --amber-soft: rgba(217, 119, 6, 0.11);
+  --on-amber: #0f172a;
+
+  /* Precision Engineering Emerald */
+  --emerald: #047857;
+  --emerald-bright: #047857;
+  --emerald-soft: rgba(5, 150, 105, 0.10);
+  --on-emerald: #ffffff;
+
+  /* Industrial Crimson Alerts */
+  --crimson: #dc2626;
+  --crimson-bright: #b91c1c;
+  --crimson-soft: rgba(220, 38, 38, 0.09);
+  --on-crimson: #ffffff;
+
+  /* Framed Dark Precision CAD Viewport inside Daylight Shell */
+  --cad-viewport-bg: #0b1526;
+  --cad-reticle: rgba(96, 165, 250, 0.58);
+  --stage-bg-top: #10203a;
+  --stage-bg-bottom: #0b1526;
+
+  /* Architectural Drafting Grid & Ruler Hairlines */
+  --grid-minor: rgba(11, 79, 158, 0.045);
+  --grid-major: rgba(11, 79, 158, 0.095);
+  --ruler-tick: rgba(15, 23, 42, 0.28);
+  --peak-band: rgba(220, 38, 38, 0.10);
+  --offpeak-band: rgba(4, 120, 87, 0.085);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  /* Night Shift CAD Console (Optional Toggle) */
+  --bg: #0a101b;
+  --bg-subtle: #0e1625;
+  --bg-inset: #080d16;
+  --surface: #111b2b;
+  --surface-elevated: #172438;
+  --surface-hover: #1e2e47;
+  --border: #24344d;
+  --border-strong: #394f70;
+  --ink: #f1f5f9;
+  --ink-secondary: #b9c8dc;
+  --muted: #7f94b0;
+
+  --cobalt: #38bdf8;
+  --cobalt-bright: #7dd3fc;
+  --cobalt-soft: rgba(56, 189, 248, 0.13);
+  --cobalt-border: rgba(56, 189, 248, 0.42);
+  --on-cobalt: #061322;
+
+  --cyan: #38bdf8;
+  --cyan-bright: #7dd3fc;
+  --cyan-soft: rgba(56, 189, 248, 0.13);
 
   --amber: #f59e0b;
   --amber-bright: #fbbf24;
   --amber-soft: rgba(245, 158, 11, 0.15);
+  --on-amber: #170d00;
 
   --emerald: #10b981;
   --emerald-bright: #34d399;
   --emerald-soft: rgba(16, 185, 129, 0.14);
+  --on-emerald: #04150e;
 
   --crimson: #ef4444;
   --crimson-bright: #f87171;
   --crimson-soft: rgba(239, 68, 68, 0.16);
+  --on-crimson: #ffffff;
 
+  --cad-viewport-bg: #070c14;
+  --cad-reticle: rgba(56, 189, 248, 0.48);
   --stage-bg-top: #0d1624;
-  --stage-bg-bottom: #05080d;
-  --grid-line: rgba(34, 211, 238, 0.06);
+  --stage-bg-bottom: #060a11;
+
+  --grid-minor: rgba(56, 189, 248, 0.045);
+  --grid-major: rgba(56, 189, 248, 0.10);
+  --ruler-tick: rgba(148, 163, 184, 0.32);
+  --peak-band: rgba(239, 68, 68, 0.14);
+  --offpeak-band: rgba(16, 185, 129, 0.10);
   color-scheme: dark;
-}
-
-[data-theme="light"] {
-  --bg: #edf1f6;
-  --bg-subtle: #e4eaf2;
-  --surface: #ffffff;
-  --surface-elevated: #f6f8fb;
-  --surface-hover: #eaeff6;
-  --border: #cfd9e6;
-  --border-strong: #aebed2;
-  --ink: #0a101a;
-  --ink-secondary: #334155;
-  --muted: #5b6b82;
-
-  --cyan: #0891b2;
-  --cyan-bright: #0e7490;
-  --cyan-soft: rgba(8, 145, 178, 0.12);
-
-  --amber: #d97706;
-  --amber-bright: #b45309;
-  --amber-soft: rgba(217, 119, 6, 0.12);
-
-  --emerald: #059669;
-  --emerald-bright: #047857;
-  --emerald-soft: rgba(5, 150, 105, 0.12);
-
-  --crimson: #dc2626;
-  --crimson-bright: #b91c1c;
-  --crimson-soft: rgba(220, 38, 38, 0.12);
-
-  --stage-bg-top: #dce5f0;
-  --stage-bg-bottom: #c9d5e4;
-  --grid-line: rgba(15, 23, 42, 0.06);
-  color-scheme: light;
 }
 
 * {
@@ -104,11 +147,58 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Dual-scale DIN engineering millimeter drafting grid */
 .cad-grid {
+  background-color: var(--bg);
   background-image:
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-  background-size: 32px 32px;
+    linear-gradient(to right, var(--grid-major) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-major) 1px, transparent 1px),
+    linear-gradient(to right, var(--grid-minor) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-minor) 1px, transparent 1px);
+  background-size: 120px 120px, 120px 120px, 24px 24px, 24px 24px;
+}
+
+/* Precision drafting ruler hairline strips framing the CAD viewport */
+.cad-ruler-x {
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      var(--ruler-tick) 0,
+      var(--ruler-tick) 1px,
+      transparent 1px,
+      transparent 12px
+    ),
+    repeating-linear-gradient(
+      to right,
+      var(--border-strong) 0,
+      var(--border-strong) 1px,
+      transparent 1px,
+      transparent 60px
+    );
+  background-size: 100% 5px, 100% 9px;
+  background-position: bottom left, bottom left;
+  background-repeat: no-repeat;
+}
+
+.cad-ruler-y {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-tick) 0,
+      var(--ruler-tick) 1px,
+      transparent 1px,
+      transparent 12px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--border-strong) 0,
+      var(--border-strong) 1px,
+      transparent 1px,
+      transparent 60px
+    );
+  background-size: 5px 100%, 9px 100%;
+  background-position: top right, top right;
+  background-repeat: no-repeat;
 }
 
 .stage-radial {
@@ -119,13 +209,13 @@ body {
   );
 }
 
-/* Precision CNC Industrial Sliders */
+/* Precision CNC Machined Sliders */
 input[type="range"].af-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 1px;
   background: var(--border-strong);
   outline: none;
   cursor: pointer;
@@ -134,36 +224,36 @@ input[type="range"].af-slider {
 input[type="range"].af-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 16px;
   border-radius: 2px;
-  background: var(--cyan-bright);
-  border: 2px solid var(--bg);
-  box-shadow: 0 0 0 1px var(--cyan);
-  transition: transform 0.14s ease, background-color 0.14s ease;
+  background: var(--cobalt);
+  border: 1.5px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--cobalt);
+  transition: transform 0.12s ease, background-color 0.12s ease;
 }
 
 input[type="range"].af-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+  transform: scale(1.1);
 }
 
 input[type="range"].af-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 16px;
   border-radius: 2px;
-  background: var(--cyan-bright);
-  border: 2px solid var(--bg);
-  box-shadow: 0 0 0 1px var(--cyan);
+  background: var(--cobalt);
+  border: 1.5px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--cobalt);
 }
 
 input[type="range"].af-slider-amber::-webkit-slider-thumb {
   background: var(--amber);
-  box-shadow: 0 0 0 1px var(--amber);
+  box-shadow: 0 0 0 1px var(--amber-bright);
 }
 
 input[type="range"].af-slider-amber::-moz-range-thumb {
   background: var(--amber);
-  box-shadow: 0 0 0 1px var(--amber);
+  box-shadow: 0 0 0 1px var(--amber-bright);
 }
 
 input[type="range"].af-slider-emerald::-webkit-slider-thumb {
@@ -176,7 +266,7 @@ input[type="range"].af-slider-emerald::-moz-range-thumb {
   box-shadow: 0 0 0 1px var(--emerald);
 }
 
-/* Thermal Ironbow gradient bar */
+/* Thermal Ironbow calibration bar */
 .ironbow-gradient {
   background: linear-gradient(
     90deg,
@@ -189,19 +279,19 @@ input[type="range"].af-slider-emerald::-moz-range-thumb {
   );
 }
 
-/* Scrollbar styling */
+/* Crisp Engineering Scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg);
+  background: var(--bg-inset);
 }
 
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 4px;
+  border-radius: 2px;
 }
 
 /* Printable A4 Factory Shift Dossier */
@@ -218,7 +308,7 @@ input[type="range"].af-slider-emerald::-moz-range-thumb {
   html,
   body {
     background: #ffffff !important;
-    color: #0a101a !important;
+    color: #0f172a !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

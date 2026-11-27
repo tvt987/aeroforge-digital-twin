@@ -120,17 +120,17 @@ export function FactoryTwinStage3D({
     }
     floorTexRef.current = nextTex;
     floorMatRef.current.map = nextTex;
-    floorMatRef.current.roughness = thermalMode ? 0.88 : isLight ? 0.56 : 0.42;
-    floorMatRef.current.metalness = thermalMode ? 0.05 : isLight ? 0.12 : 0.24;
+    floorMatRef.current.roughness = thermalMode ? 0.88 : isLight ? 0.44 : 0.42;
+    floorMatRef.current.metalness = thermalMode ? 0.05 : isLight ? 0.22 : 0.24;
     floorMatRef.current.needsUpdate = true;
 
     const bgHex = thermalMode
       ? 0x050312
       : isLight
-        ? 0xd6e0ec
+        ? 0x0b1526
         : 0x060a11;
     sceneRef.current.background = new THREE.Color(bgHex);
-    sceneRef.current.fog = new THREE.FogExp2(bgHex, thermalMode ? 0.022 : 0.018);
+    sceneRef.current.fog = new THREE.FogExp2(bgHex, thermalMode ? 0.022 : 0.017);
   }, [theme, thermalMode]);
 
   useEffect(() => {
@@ -163,10 +163,10 @@ export function FactoryTwinStage3D({
     const initBg = stateRef.current.thermalMode
       ? 0x050312
       : initLight
-        ? 0xd6e0ec
+        ? 0x0b1526
         : 0x060a11;
     scene.background = new THREE.Color(initBg);
-    scene.fog = new THREE.FogExp2(initBg, 0.018);
+    scene.fog = new THREE.FogExp2(initBg, 0.017);
 
     const envMap = createIndustrialBayEnvironment(renderer);
     scene.environment = envMap;
@@ -296,8 +296,8 @@ export function FactoryTwinStage3D({
     floorTexRef.current = floorTex;
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
-      roughness: initLight ? 0.56 : 0.42,
-      metalness: initLight ? 0.12 : 0.24,
+      roughness: initLight ? 0.44 : 0.42,
+      metalness: initLight ? 0.22 : 0.24,
     });
     floorMatRef.current = floorMat;
     const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 14), floorMat);

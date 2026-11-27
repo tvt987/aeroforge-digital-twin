@@ -117,12 +117,13 @@ export function createFactoryFloorTexture(
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, size, size);
     } else {
-      ctx.fillStyle = isLightTheme ? '#cfd8e3' : '#0b1019';
+      // Precision Dark CAD Viewport floor in both Daylight CAD (Siemens NX blueprint-navy) & Dark Console
+      ctx.fillStyle = isLightTheme ? '#0e1a2d' : '#090e17';
       ctx.fillRect(0, 0, size, size);
 
-      // Minor metric grid (every 32px)
+      // Minor metric drafting grid (every 32px)
       ctx.strokeStyle = isLightTheme
-        ? 'rgba(15, 23, 42, 0.08)'
+        ? 'rgba(147, 197, 253, 0.11)'
         : 'rgba(148, 163, 184, 0.08)';
       ctx.lineWidth = 1;
       for (let i = 0; i <= size; i += 32) {
@@ -138,8 +139,8 @@ export function createFactoryFloorTexture(
 
       // Major CAD bay grid (every 128px)
       ctx.strokeStyle = isLightTheme
-        ? 'rgba(8, 145, 178, 0.22)'
-        : 'rgba(34, 211, 238, 0.16)';
+        ? 'rgba(56, 189, 248, 0.25)'
+        : 'rgba(34, 211, 238, 0.18)';
       ctx.lineWidth = 1.5;
       for (let i = 0; i <= size; i += 128) {
         ctx.beginPath();
@@ -158,9 +159,7 @@ export function createFactoryFloorTexture(
       const cellW = size * 0.32;
       const cellH = size * 0.32;
 
-      ctx.fillStyle = isLightTheme
-        ? 'rgba(245, 158, 11, 0.06)'
-        : 'rgba(245, 158, 11, 0.05)';
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.06)';
       ctx.fillRect(cellX, cellY, cellW, cellH);
 
       // Yellow/black striped border
@@ -176,20 +175,16 @@ export function createFactoryFloorTexture(
 
       // AGV Corridor Logistics Lane (foreground +Z aisle)
       const laneY = size * 0.72;
-      ctx.fillStyle = isLightTheme
-        ? 'rgba(16, 185, 129, 0.08)'
-        : 'rgba(16, 185, 129, 0.07)';
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
       ctx.fillRect(size * 0.08, laneY, size * 0.84, size * 0.14);
 
-      ctx.strokeStyle = isLightTheme ? '#059669' : '#10b981';
+      ctx.strokeStyle = '#10b981';
       ctx.lineWidth = 4;
       ctx.strokeRect(size * 0.08, laneY, size * 0.84, size * 0.14);
 
       // AGV center dashed guidance path
       ctx.save();
-      ctx.strokeStyle = isLightTheme
-        ? 'rgba(5, 150, 105, 0.65)'
-        : 'rgba(52, 211, 153, 0.55)';
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.62)';
       ctx.lineWidth = 3;
       ctx.setLineDash([18, 16]);
       ctx.beginPath();
@@ -198,15 +193,13 @@ export function createFactoryFloorTexture(
       ctx.stroke();
       ctx.restore();
 
-      // Floor industrial stencil markings
+      // Floor industrial blueprint stencil markings
       ctx.fillStyle = isLightTheme
-        ? 'rgba(15, 23, 42, 0.45)'
+        ? 'rgba(186, 230, 253, 0.58)'
         : 'rgba(148, 163, 184, 0.45)';
       ctx.font = '700 22px "JetBrains Mono", monospace';
-      ctx.fillText('CELL-04 // KR-60 ROBOT SAFETY ZONE', cellX + 12, cellY - 12);
-      ctx.fillStyle = isLightTheme
-        ? 'rgba(5, 150, 105, 0.72)'
-        : 'rgba(52, 211, 153, 0.65)';
+      ctx.fillText('BAY-A // 1:100 · CELL-04 KR-60 SAFETY ZONE', cellX - 36, cellY - 12);
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.72)';
       ctx.fillText('AGV AUTONOMOUS LOGISTICS CORRIDOR >>', size * 0.1, laneY - 10);
     }
   }
