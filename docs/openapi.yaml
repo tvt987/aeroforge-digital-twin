@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: AeroForge 3D Digital Twin — Industry 4.0 SCADA API
-  version: 2.0.0
+  version: 3.0.0
   description: |
-    Production `.NET 10` Minimal API backing the AeroForge 3D Digital Twin smart factory platform.
+    Production `.NET 10` Minimal API backing the AeroForge 3D Digital Twin v3.0 smart factory platform.
     Provides deterministic 6-axis CNC Forward/Inverse Kinematics & G-Code safety envelope validation
     (`Z >= 120mm` table collision guard), ISO 10816-3 vibration diagnostics with Weibull RUL survival math
-    and automated AI work-order generation, and Vietnam EVN 3-tier industrial solar + BESS peak-shaving optimization.
+    and automated AI work-order generation, Vietnam EVN 3-tier industrial solar + BESS peak-shaving optimization,
+    Six Sigma Statistical Process Control (`X-Bar & R`, `Cp/Cpk`, `DPMO`, Western Electric & Nelson rules),
+    and 5-station Theory-of-Constraints (TOC) Yamazumi production line cycle-time balancing.
   contact:
     name: Truong Van Tinh — Solution Architect
     url: https://github.com/tvt987/aeroforge-digital-twin
@@ -28,6 +30,10 @@ tags:
     description: ISO 10816-3 vibration classification, Weibull RUL & automated AI work orders
   - name: EnergyMicrogrid
     description: Vietnam EVN 3-tier industrial tariff & solar/BESS peak-shaving optimization
+  - name: SpcQualityControl
+    description: Six Sigma X-Bar & R Statistical Process Control, Cp/Cpk capability & Western Electric rules
+  - name: ProductionLineBalancing
+    description: Theory-of-Constraints (TOC) Yamazumi bottleneck analyzer & throughput optimizer
 
 paths:
   /health:
@@ -52,7 +58,7 @@ paths:
                     example: AeroForge.Api
                   version:
                     type: string
-                    example: 2.0.0
+                    example: 3.0.0
                   runtime:
                     type: string
                     example: ".NET 10.0"
@@ -188,6 +194,81 @@ paths:
                 $ref: "#/components/schemas/EvnOptimizeResponse"
         "400":
           description: Capacity or shift utilization outside allowed bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/quality/spc-analyze:
+    post:
+      tags: [SpcQualityControl]
+      operationId: analyzeSpcQuality
+      summary: Compute Six Sigma X-Bar & R control limits, Cp/Cpk/Pp/Ppk capability, Sigma Level, Expected DPMO, and Western Electric / Nelson rule violations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SpcAnalyzeRequest"
+            examples:
+              opticalBoreTolerance:
+                summary: CNC Optical Inspection (Target 25.000 mm +/- 0.025 mm, n=5)
+                value:
+                  partNumber: AF-HSG-2500-A1
+                  targetMm: 25.0
+                  toleranceMm: 0.025
+                  batches:
+                    - batchNumber: 1
+                      samples: [24.9945, 24.9966, 25.0002, 25.0039, 25.0060]
+                    - batchNumber: 2
+                      samples: [24.9937, 24.9959, 24.9997, 25.0036, 25.0057]
+      responses:
+        "200":
+          description: Six Sigma SPC capability report, control limits, batch summaries, Western Electric violations, and recommended CNC G10 wear offset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpcAnalyzeResponse"
+        "400":
+          description: Invalid tolerance, fewer than 2 batches, unsupported subgroup size (not 2..10), or non-finite readings
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/factory/line-balance:
+    post:
+      tags: [ProductionLineBalancing]
+      operationId: analyzeFactoryLineBalance
+      summary: Identify TOC bottleneck station, Takt Time compliance, Yamazumi line balancing efficiency %, shift revenue capacity, and next station expansion move
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LineBalanceRequest"
+            examples:
+              fiveStationLine:
+                summary: 5-Station Smart Factory Line (8h Shift, 800 Units Target -> 36s Takt)
+                value:
+                  shiftHours: 8
+                  targetDemandUnits: 800
+                  unitRevenueVnd: 420000
+                  stations:
+                    - { id: cnc-milling, name: CNC Milling, cycleTimeSec: 52, parallelRobots: 1 }
+                    - { id: deburring, name: Deburring, cycleTimeSec: 28, parallelRobots: 1 }
+                    - { id: laser-marking, name: Laser Marking, cycleTimeSec: 18, parallelRobots: 1 }
+                    - { id: optical-qa, name: Optical QA, cycleTimeSec: 32, parallelRobots: 1 }
+                    - { id: agv-palletizing, name: AGV Palletizing, cycleTimeSec: 24, parallelRobots: 1 }
+      responses:
+        "200":
+          description: TOC bottleneck analysis, station utilization/idle metrics, Takt compliance, and recommended parallel robot or Kaizen cycle expansion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LineBalanceResponse"
+        "400":
+          description: Empty station list or out-of-range shift/cycle/robot parameters
           content:
             application/problem+json:
               schema:
@@ -410,3 +491,189 @@ components:
         title: { type: string }
         status: { type: integer }
         detail: { type: string }
+
+    SpcBatchInput:
+      type: object
+      required: [batchNumber, samples]
+      properties:
+        batchNumber: { type: integer, minimum: 1 }
+        samples:
+          type: array
+          minItems: 2
+          maxItems: 10
+          items: { type: number }
+
+    SpcAnalyzeRequest:
+      type: object
+      required: [targetMm, toleranceMm, batches]
+      properties:
+        partNumber: { type: string, default: AF-HSG-2500-A1 }
+        targetMm: { type: number, example: 25.0 }
+        toleranceMm: { type: number, exclusiveMinimum: 0, example: 0.025 }
+        batches:
+          type: array
+          minItems: 2
+          items:
+            $ref: "#/components/schemas/SpcBatchInput"
+
+    SpcRuleViolation:
+      type: object
+      required: [ruleCode, ruleName, severity, batchNumbers, description]
+      properties:
+        ruleCode: { type: string, enum: [WE-1, WE-2, NELSON-3] }
+        ruleName: { type: string }
+        severity: { type: string, enum: [critical, warning] }
+        batchNumbers:
+          type: array
+          items: { type: integer }
+        description: { type: string }
+
+    SpcBatchSummary:
+      type: object
+      required: [batchNumber, xBarMm, rangeMm, outOfControl, violatedRules]
+      properties:
+        batchNumber: { type: integer }
+        xBarMm: { type: number }
+        rangeMm: { type: number }
+        outOfControl: { type: boolean }
+        violatedRules:
+          type: array
+          items: { type: string }
+
+    SpcAnalyzeResponse:
+      type: object
+      required:
+        - partNumber
+        - targetMm
+        - toleranceMm
+        - uslMm
+        - lslMm
+        - batchCount
+        - subgroupSize
+        - grandMeanMm
+        - averageRangeMm
+        - sigmaWithinMm
+        - sigmaOverallMm
+        - uclXMm
+        - lclXMm
+        - uclRMm
+        - lclRMm
+        - cp
+        - cpk
+        - pp
+        - ppk
+        - sigmaLevel
+        - expectedDpmo
+        - yieldPct
+        - inControl
+        - capabilityStatus
+        - recommendedOffsetMm
+        - recommendedGCodeOffset
+        - violations
+        - batches
+      properties:
+        partNumber: { type: string }
+        targetMm: { type: number }
+        toleranceMm: { type: number }
+        uslMm: { type: number }
+        lslMm: { type: number }
+        batchCount: { type: integer }
+        subgroupSize: { type: integer }
+        grandMeanMm: { type: number }
+        averageRangeMm: { type: number }
+        sigmaWithinMm: { type: number }
+        sigmaOverallMm: { type: number }
+        uclXMm: { type: number }
+        lclXMm: { type: number }
+        uclRMm: { type: number }
+        lclRMm: { type: number }
+        cp: { type: number }
+        cpk: { type: number }
+        pp: { type: number }
+        ppk: { type: number }
+        sigmaLevel: { type: number }
+        expectedDpmo: { type: number }
+        yieldPct: { type: number }
+        inControl: { type: boolean }
+        capabilityStatus: { type: string, enum: [world-class, capable, marginal, incapable] }
+        recommendedOffsetMm: { type: number }
+        recommendedGCodeOffset: { type: string }
+        violations:
+          type: array
+          items: { $ref: "#/components/schemas/SpcRuleViolation" }
+        batches:
+          type: array
+          items: { $ref: "#/components/schemas/SpcBatchSummary" }
+
+    LineStationInput:
+      type: object
+      required: [id, name, cycleTimeSec]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        cycleTimeSec: { type: number, minimum: 1, maximum: 600 }
+        parallelRobots: { type: integer, minimum: 1, maximum: 10, default: 1 }
+
+    LineBalanceRequest:
+      type: object
+      required: [stations]
+      properties:
+        stations:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/LineStationInput" }
+        shiftHours: { type: number, minimum: 1, maximum: 24, default: 8 }
+        targetDemandUnits: { type: integer, minimum: 1, default: 800 }
+        unitRevenueVnd: { type: integer, format: int64, default: 420000 }
+
+    LineStationMetrics:
+      type: object
+      required: [id, name, rawCycleTimeSec, parallelRobots, effectiveCycleTimeSec, utilizationPct, idleTimeSec, capacityUnitsPerHr, isBottleneck, exceedsTakt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        rawCycleTimeSec: { type: number }
+        parallelRobots: { type: integer }
+        effectiveCycleTimeSec: { type: number }
+        utilizationPct: { type: number }
+        idleTimeSec: { type: number }
+        capacityUnitsPerHr: { type: number }
+        isBottleneck: { type: boolean }
+        exceedsTakt: { type: boolean }
+
+    StationExpansionRecommendation:
+      type: object
+      required: [stationId, stationName, action, currentRobots, recommendedRobots, projectedBottleneckSec, projectedEfficiencyPct, projectedThroughputGainPct, projectedShiftRevenueGainVnd]
+      properties:
+        stationId: { type: string }
+        stationName: { type: string }
+        action: { type: string, enum: [ADD_PARALLEL_ROBOT, KAIZEN_CYCLE_REDUCTION] }
+        currentRobots: { type: integer }
+        recommendedRobots: { type: integer }
+        projectedBottleneckSec: { type: number }
+        projectedEfficiencyPct: { type: number }
+        projectedThroughputGainPct: { type: number }
+        projectedShiftRevenueGainVnd: { type: integer, format: int64 }
+
+    LineBalanceResponse:
+      type: object
+      required: [taktTimeSec, taktCompliant, taktDeltaSec, bottleneckStationId, bottleneckStationName, bottleneckCycleTimeSec, lineBalanceEfficiencyPct, balanceDelayPct, hourlyThroughputUnits, shiftCapacityUnits, demandGapUnits, shiftRevenueCapacityVnd, shiftRevenueCapacityUsd, stations, recommendation]
+      properties:
+        taktTimeSec: { type: number }
+        taktCompliant: { type: boolean }
+        taktDeltaSec: { type: number }
+        bottleneckStationId: { type: string }
+        bottleneckStationName: { type: string }
+        bottleneckCycleTimeSec: { type: number }
+        lineBalanceEfficiencyPct: { type: number }
+        balanceDelayPct: { type: number }
+        hourlyThroughputUnits: { type: number }
+        shiftCapacityUnits: { type: integer }
+        demandGapUnits: { type: integer }
+        shiftRevenueCapacityVnd: { type: integer, format: int64 }
+        shiftRevenueCapacityUsd: { type: integer, format: int64 }
+        stations:
+          type: array
+          items: { $ref: "#/components/schemas/LineStationMetrics" }
+        recommendation:
+          $ref: "#/components/schemas/StationExpansionRecommendation"

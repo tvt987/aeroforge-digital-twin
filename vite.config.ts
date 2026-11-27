@@ -22,7 +22,9 @@ export default defineConfig({
           }
           if (
             (id.includes('/src/engines/') || id.includes('\\src\\engines\\')) &&
-            !id.includes('vietQr')
+            !id.includes('vietQr') &&
+            !id.includes('spcQualityEngine') &&
+            !id.includes('lineBalancingEngine')
           ) {
             return 'engines';
           }

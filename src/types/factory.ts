@@ -299,3 +299,154 @@ export interface AgvTelemetry {
   zone: string;
   status: 'patrol' | 'yielding' | 'charging';
 }
+
+// ============================================================================
+// v3.0 — SIX SIGMA STATISTICAL PROCESS CONTROL (X-BAR & R + Cp / Cpk)
+// ============================================================================
+
+export type SpcRuleCode = 'WE-1' | 'WE-2' | 'NELSON-3';
+
+export type SpcCapabilityStatus = 'world-class' | 'capable' | 'marginal' | 'incapable';
+
+export interface SpcSimulationOptions {
+  targetMm: number;
+  toleranceMm: number;
+  toolWearDriftUm: number; // 0..25 microns progressive flank wear
+  spindleThermalUm: number; // 0..25 microns thermal expansion
+  cncOffsetCompensationUm: number; // applied CNC G10 tool offset in microns
+  batchCount?: number; // default 30
+  subgroupSize?: number; // default 5
+}
+
+export interface SpcBatchInput {
+  batchNumber: number;
+  samples: number[];
+}
+
+export interface SpcRuleViolation {
+  ruleCode: SpcRuleCode;
+  ruleNameEn: string;
+  ruleNameVi: string;
+  severity: 'critical' | 'warning';
+  batchNumbers: number[];
+  descriptionEn: string;
+  descriptionVi: string;
+}
+
+export interface SpcBatchPoint {
+  batchNumber: number;
+  samples: number[];
+  xBarMm: number;
+  rangeMm: number;
+  outOfControl: boolean;
+  violatedRules: SpcRuleCode[];
+}
+
+export interface SpcAnalysisResult {
+  partNumber: string;
+  targetMm: number;
+  toleranceMm: number;
+  uslMm: number;
+  lslMm: number;
+  batchCount: number;
+  subgroupSize: number;
+  grandMeanMm: number;
+  averageRangeMm: number;
+  sigmaWithinMm: number;
+  sigmaOverallMm: number;
+  uclXMm: number;
+  lclXMm: number;
+  uclRMm: number;
+  lclRMm: number;
+  cp: number;
+  cpk: number;
+  pp: number;
+  ppk: number;
+  sigmaLevel: number;
+  expectedDpmo: number;
+  yieldPct: number;
+  inControl: boolean;
+  capabilityStatus: SpcCapabilityStatus;
+  recommendedOffsetMm: number;
+  recommendedGCodeOffset: string;
+  violations: SpcRuleViolation[];
+  batches: SpcBatchPoint[];
+}
+
+// ============================================================================
+// v3.0 — PRODUCTION LINE CYCLE-TIME BOTTLENECK & TOC SIMULATOR (YAMAZUMI)
+// ============================================================================
+
+export type LineStationId =
+  | 'cnc-milling'
+  | 'deburring'
+  | 'laser-marking'
+  | 'optical-qa'
+  | 'agv-palletizing';
+
+export interface LineStationConfig {
+  id: LineStationId;
+  code: string;
+  nameEn: string;
+  nameVi: string;
+  cycleTimeSec: number; // 12..65s raw cycle time per single robot/unit
+  parallelRobots: number; // 1..3 parallel robots/cells
+}
+
+export interface LineBalancingInput {
+  stations: LineStationConfig[];
+  shiftHours: number; // e.g., 8 hrs
+  targetShiftDemandUnits: number; // e.g., 800 units/shift -> Takt = 36s
+  unitRevenueVnd: number; // e.g., 420,000 VND/part
+  usdExchangeRateVnd?: number; // default 25,400
+}
+
+export interface LineStationMetric {
+  id: LineStationId;
+  code: string;
+  nameEn: string;
+  nameVi: string;
+  rawCycleTimeSec: number;
+  parallelRobots: number;
+  effectiveCycleTimeSec: number;
+  utilizationPct: number;
+  idleTimeSec: number;
+  capacityUnitsPerHr: number;
+  isBottleneck: boolean;
+  exceedsTakt: boolean;
+}
+
+export interface LineBalanceRecommendation {
+  stationId: LineStationId;
+  stationCode: string;
+  stationNameEn: string;
+  stationNameVi: string;
+  action: 'ADD_PARALLEL_ROBOT' | 'KAIZEN_CYCLE_REDUCTION';
+  currentRobots: number;
+  recommendedRobots: number;
+  projectedBottleneckSec: number;
+  projectedEfficiencyPct: number;
+  projectedThroughputGainPct: number;
+  projectedShiftRevenueGainVnd: number;
+}
+
+export interface LineBalancingResult {
+  taktTimeSec: number;
+  taktCompliant: boolean;
+  taktDeltaSec: number;
+  bottleneckStationId: LineStationId;
+  bottleneckStationCode: string;
+  bottleneckStationNameEn: string;
+  bottleneckStationNameVi: string;
+  bottleneckCycleTimeSec: number;
+  sumEffectiveCycleTimeSec: number;
+  lineBalanceEfficiencyPct: number;
+  balanceDelayPct: number;
+  hourlyThroughputUnits: number;
+  shiftCapacityUnits: number;
+  demandGapUnits: number;
+  shiftRevenueCapacityVnd: number;
+  shiftRevenueCapacityUsd: number;
+  stations: LineStationMetric[];
+  recommendation: LineBalanceRecommendation;
+}

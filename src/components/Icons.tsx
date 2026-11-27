@@ -273,3 +273,25 @@ export function CalculatorIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function SpcChartIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path d="M3 6h18M3 18h18" strokeDasharray="2.5 2.5" strokeOpacity="0.65" />
+      <path d="M3 13l4-3 4 4 4-6 6 2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="15" cy="8" r="1.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function FactoryBalanceIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path d="M2 9h20" strokeDasharray="3 2" strokeOpacity="0.7" />
+      <rect x="3" y="5" width="3.5" height="15" rx="0.5" />
+      <rect x="8.25" y="11" width="3.5" height="9" rx="0.5" />
+      <rect x="13.5" y="14" width="3.5" height="6" rx="0.5" />
+      <rect x="18.75" y="10" width="2.5" height="10" rx="0.5" />
+    </svg>
+  );
+}

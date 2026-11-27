@@ -1,6 +1,8 @@
 using AeroForge.Domain.Diagnostics;
 using AeroForge.Domain.Energy;
+using AeroForge.Domain.Factory;
 using AeroForge.Domain.Kinematics;
+using AeroForge.Domain.Quality;
 using AeroForge.Domain.Sequencer;
 
 namespace AeroForge.Api.Tests;
@@ -123,5 +125,63 @@ public sealed class DomainEnginesTests
         Assert.True(res.SafeToExecute);
         Assert.True(res.TcpPath[0].LaserActive);
         Assert.False(res.TcpPath[1].LaserActive);
+    }
+
+    [Fact]
+    public void SpcQualityEngine_EightConsecutiveSameSide_TriggersWesternElectricRule2()
+    {
+        var batches = Enumerable.Range(1, 16)
+            .Select(i =>
+            {
+                var mean = i <= 8 ? 24.998 : 25.002;
+                return new SpcBatchInput(i, [mean - 0.004, mean - 0.002, mean, mean + 0.002, mean + 0.004]);
+            })
+            .ToList();
+
+        var res = SpcQualityEngine.Analyze(new SpcAnalyzeRequest(25.000, 0.025, batches));
+        var we2 = Assert.Single(res.Violations, v => v.RuleCode == "WE-2");
+        Assert.True(we2.BatchNumbers.Count >= 8);
+    }
+
+    [Fact]
+    public void SpcQualityEngine_SixMonotonicDecreasingMeans_TriggersNelsonRule3()
+    {
+        double[] means =
+        [
+            25.000, 25.001, 24.999, 25.000,
+            25.004, 25.003, 25.002, 25.001, 25.000, 24.999,
+            25.001, 24.999
+        ];
+        var batches = means.Select((m, idx) =>
+            new SpcBatchInput(idx + 1, [m - 0.004, m - 0.002, m, m + 0.002, m + 0.004])).ToList();
+
+        var res = SpcQualityEngine.Analyze(new SpcAnalyzeRequest(25.000, 0.025, batches));
+        var nelson3 = Assert.Single(res.Violations, v => v.RuleCode == "NELSON-3");
+        Assert.Equal([5, 6, 7, 8, 9, 10], nelson3.BatchNumbers);
+    }
+
+    [Fact]
+    public void SpcQualityEngine_NormalTailProbability_MatchesStandardGaussianTable()
+    {
+        Assert.Equal(0.5, SpcQualityEngine.NormalUpperTail(0.0), tolerance: 1e-5);
+        Assert.Equal(0.025, SpcQualityEngine.NormalUpperTail(1.96), tolerance: 1e-4);
+        Assert.Equal(0.00135, SpcQualityEngine.NormalUpperTail(3.0), tolerance: 1e-5);
+    }
+
+    [Fact]
+    public void LineBalancingEngine_SumOfEffectiveAndIdleTimes_MatchesBottleneckCeiling()
+    {
+        var req = new LineBalanceRequest(
+        [
+            new LineStationInput("cnc-milling", "CNC Milling", 52, 1),
+            new LineStationInput("deburring", "Deburring", 28, 1),
+            new LineStationInput("laser-marking", "Laser Marking", 18, 1),
+            new LineStationInput("optical-qa", "Optical QA", 32, 1),
+            new LineStationInput("agv-palletizing", "AGV Palletizing", 24, 1)
+        ]);
+
+        var res = LineBalancingEngine.Analyze(req);
+        var sumEffPlusIdle = res.Stations.Sum(s => s.EffectiveCycleTimeSec + s.IdleTimeSec);
+        Assert.Equal(res.Stations.Count * res.BottleneckCycleTimeSec, sumEffPlusIdle, 1);
     }
 }

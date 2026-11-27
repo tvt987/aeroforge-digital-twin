@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AeroForge.Domain.Diagnostics;
 using AeroForge.Domain.Energy;
+using AeroForge.Domain.Factory;
+using AeroForge.Domain.Quality;
 using AeroForge.Domain.Sequencer;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -31,7 +33,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "healthy",
     service = "AeroForge.Api",
-    version = "2.0.0",
+    version = "3.0.0",
     runtime = $".NET {Environment.Version.Major}.{Environment.Version.Minor}",
     protocol = "OPC-UA / REST SCADA v1",
     timestampUtc = DateTimeOffset.UtcNow
@@ -162,6 +164,119 @@ v1.MapPost("/energy/evn-optimize", (EvnOptimizeRequest? request) =>
 })
 .WithName("OptimizeEvnEnergy")
 .Produces<EvnOptimizeResponse>(StatusCodes.Status200OK)
+.ProducesProblem(StatusCodes.Status400BadRequest);
+
+v1.MapPost("/quality/spc-analyze", (SpcAnalyzeRequest? request) =>
+{
+    if (request is null)
+    {
+        return Results.Problem(
+            title: "Invalid SPC analysis payload",
+            detail: "SpcAnalyzeRequest body is required.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.TargetMm) || !double.IsFinite(request.ToleranceMm) || request.ToleranceMm <= 0)
+    {
+        return Results.Problem(
+            title: "Invalid tolerance specification",
+            detail: "TargetMm must be finite and ToleranceMm must be strictly positive.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (request.Batches is null || request.Batches.Count < 2)
+    {
+        return Results.Problem(
+            title: "Insufficient production batches",
+            detail: "At least 2 production batches are required for X-Bar & R control chart computation.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    var subgroupSize = request.Batches[0].Samples?.Count ?? 0;
+    if (!SpcQualityEngine.IsSupportedSubgroupSize(subgroupSize))
+    {
+        return Results.Problem(
+            title: "Unsupported subgroup size",
+            detail: $"Subgroup size n={subgroupSize} is outside supported AIAG table bounds (2..10).",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    foreach (var batch in request.Batches)
+    {
+        if (batch.Samples is null || batch.Samples.Count != subgroupSize || batch.Samples.Any(s => !double.IsFinite(s)))
+        {
+            return Results.Problem(
+                title: "Malformed subgroup batch",
+                detail: $"Batch {batch.BatchNumber} must contain exactly {subgroupSize} finite measurement samples.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    var response = SpcQualityEngine.Analyze(request);
+    return Results.Ok(response);
+})
+.WithName("AnalyzeSpcQuality")
+.Produces<SpcAnalyzeResponse>(StatusCodes.Status200OK)
+.ProducesProblem(StatusCodes.Status400BadRequest);
+
+v1.MapPost("/factory/line-balance", (LineBalanceRequest? request) =>
+{
+    if (request is null)
+    {
+        return Results.Problem(
+            title: "Invalid line balancing payload",
+            detail: "LineBalanceRequest body is required.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (request.Stations is null || request.Stations.Count == 0)
+    {
+        return Results.Problem(
+            title: "Empty production line",
+            detail: "At least 1 production station must be provided.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.ShiftHours) || request.ShiftHours < 1 || request.ShiftHours > 24)
+    {
+        return Results.Problem(
+            title: "Shift hours out of range",
+            detail: "ShiftHours must be between 1 and 24 hours.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (request.TargetDemandUnits <= 0)
+    {
+        return Results.Problem(
+            title: "Invalid shift demand target",
+            detail: "TargetDemandUnits must be strictly positive.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    foreach (var st in request.Stations)
+    {
+        if (!double.IsFinite(st.CycleTimeSec) || st.CycleTimeSec < 1 || st.CycleTimeSec > 600)
+        {
+            return Results.Problem(
+                title: "Station cycle time out of range",
+                detail: $"Station '{st.Id}' CycleTimeSec must be between 1 and 600 seconds.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        if (st.ParallelRobots < 1 || st.ParallelRobots > 10)
+        {
+            return Results.Problem(
+                title: "Parallel robot count out of range",
+                detail: $"Station '{st.Id}' ParallelRobots must be between 1 and 10.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    var response = LineBalancingEngine.Analyze(request);
+    return Results.Ok(response);
+})
+.WithName("AnalyzeFactoryLineBalance")
+.Produces<LineBalanceResponse>(StatusCodes.Status200OK)
 .ProducesProblem(StatusCodes.Status400BadRequest);
 
 app.Run();

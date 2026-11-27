@@ -32,11 +32,13 @@ import {
   CpuNodeIcon,
   CrosshairIcon,
   DownloadIcon,
+  FactoryBalanceIcon,
   KeyEnterpriseIcon,
   LayersGridIcon,
   MoonIcon,
   PrinterIcon,
   SolarBoltIcon,
+  SpcChartIcon,
   SunIcon,
   ThermalIcon,
   WaveformIcon,
@@ -64,10 +66,18 @@ const FactoryTwinStage3D = lazy(() => import('./scene/FactoryTwinStage3D'));
 const GCodeSequencerPanel = lazy(() => import('./components/GCodeSequencerPanel'));
 const PredictiveMaintenanceLab = lazy(() => import('./components/PredictiveMaintenanceLab'));
 const EnergyCarbonPanel = lazy(() => import('./components/EnergyCarbonPanel'));
+const SpcQualityLab = lazy(() => import('./components/SpcQualityLab'));
+const LineBalancingPanel = lazy(() => import('./components/LineBalancingPanel'));
 const EnterpriseLicenseModal = lazy(() => import('./components/EnterpriseLicenseModal'));
 const ShiftPrintDossier = lazy(() => import('./components/ShiftPrintDossier'));
 
-type ScadaModuleId = 'factory-stage' | 'gcode-sequencer' | 'predictive-lab' | 'evn-energy';
+type ScadaModuleId =
+  | 'factory-stage'
+  | 'gcode-sequencer'
+  | 'predictive-lab'
+  | 'evn-energy'
+  | 'spc-quality'
+  | 'line-balancing';
 
 function ModuleChunkFallback({ label }: { label: string }) {
   return (
@@ -116,6 +126,32 @@ export function App() {
 
   // Enterprise License Modal (MBBank VietQR 29.9M VND)
   const [licenseModalOpen, setLicenseModalOpen] = useState<boolean>(false);
+
+  // Live v3.0 Left-Rail telemetry summaries from lazy SPC & TOC modules
+  const [spcSummary, setSpcSummary] = useState<{
+    cpk: number;
+    inControl: boolean;
+    violationCount: number;
+  }>({ cpk: 1.68, inControl: true, violationCount: 0 });
+  const [lineSummary, setLineSummary] = useState<{
+    lbePct: number;
+    taktCompliant: boolean;
+    bottleneckCode: string;
+  }>({ lbePct: 59.2, taktCompliant: false, bottleneckCode: 'ST-01' });
+
+  const handleSpcSummaryChange = useCallback(
+    (next: { cpk: number; inControl: boolean; violationCount: number }) => {
+      setSpcSummary(next);
+    },
+    [],
+  );
+
+  const handleLineSummaryChange = useCallback(
+    (next: { lbePct: number; taktCompliant: boolean; bottleneckCode: string }) => {
+      setLineSummary(next);
+    },
+    [],
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -354,7 +390,7 @@ export function App() {
     sub: string;
     metric: string;
     alert?: boolean;
-    icon: 'floor' | 'gcode' | 'fft' | 'energy';
+    icon: 'floor' | 'gcode' | 'fft' | 'energy' | 'spc' | 'balance';
   }> = [
     {
       id: 'factory-stage',
@@ -392,6 +428,24 @@ export function App() {
       sub: 'EVN 22KV 3-TIER',
       metric: `-${energyResult.savingsPct.toFixed(0)}%`,
       icon: 'energy',
+    },
+    {
+      id: 'spc-quality',
+      code: '05',
+      label: t.navSpc,
+      sub: 'X-BAR & R // CPK',
+      metric: `Cpk ${spcSummary.cpk.toFixed(2)}`,
+      alert: !spcSummary.inControl || spcSummary.cpk < 1.33,
+      icon: 'spc',
+    },
+    {
+      id: 'line-balancing',
+      code: '06',
+      label: t.navLineBalance,
+      sub: 'TOC // YAMAZUMI',
+      metric: `${lineSummary.lbePct.toFixed(0)}%`,
+      alert: !lineSummary.taktCompliant,
+      icon: 'balance',
     },
   ];
 
@@ -590,7 +644,7 @@ export function App() {
         {/* Mobile & Tablet Structured SCADA Module Tab Bar (< xl) */}
         <nav
           aria-label="SCADA module tabs"
-          className="grid grid-cols-2 divide-x divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] sm:grid-cols-4 sm:divide-y-0 xl:hidden"
+          className="grid grid-cols-2 divide-x divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0 xl:hidden"
         >
           {scadaTabs.map((tab) => {
             const active = activeModule === tab.id;
@@ -625,7 +679,7 @@ export function App() {
                   {t.scadaModules}
                 </span>
                 <span className="font-mono-tech text-[9px] font-bold text-[var(--cobalt)]">
-                  4 ACTIVE
+                  6 ACTIVE
                 </span>
               </div>
 
@@ -667,6 +721,20 @@ export function App() {
                         )}
                         {tab.icon === 'energy' && (
                           <SolarBoltIcon
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
+                            }`}
+                          />
+                        )}
+                        {tab.icon === 'spc' && (
+                          <SpcChartIcon
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
+                            }`}
+                          />
+                        )}
+                        {tab.icon === 'balance' && (
+                          <FactoryBalanceIcon
                             className={`h-3.5 w-3.5 shrink-0 ${
                               active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
                             }`}
@@ -1098,6 +1166,16 @@ export function App() {
               result={energyResult}
               onChange={(patch) => setEnergyInput((prev) => ({ ...prev, ...patch }))}
             />
+          </Suspense>
+
+          {/* SECTION 5: SIX SIGMA SPC QUALITY CONTROL (X-BAR & R + CP/CPK LAB) */}
+          <Suspense fallback={<ModuleChunkFallback label="SIX SIGMA SPC QUALITY LAB" />}>
+            <SpcQualityLab lang={lang} onSummaryChange={handleSpcSummaryChange} />
+          </Suspense>
+
+          {/* SECTION 6: PRODUCTION LINE CYCLE-TIME BOTTLENECK & TOC SIMULATOR (YAMAZUMI) */}
+          <Suspense fallback={<ModuleChunkFallback label="LINE BALANCING TOC SIMULATOR" />}>
+            <LineBalancingPanel lang={lang} onSummaryChange={handleLineSummaryChange} />
           </Suspense>
 
           {/* ISO 7200 / DIN 6771 Engineering Drawing Title Block Footer */}
