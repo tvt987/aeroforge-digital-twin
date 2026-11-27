@@ -1,0 +1,233 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --bg: #070a0f;
+  --bg-subtle: #0b1018;
+  --surface: #0e141f;
+  --surface-elevated: #131c2b;
+  --surface-hover: #1a2538;
+  --border: #1e2b3e;
+  --border-strong: #2d3f59;
+  --ink: #f1f5f9;
+  --ink-secondary: #b5c3d6;
+  --muted: #7688a1;
+
+  --cyan: #06b6d4;
+  --cyan-bright: #22d3ee;
+  --cyan-soft: rgba(6, 182, 212, 0.14);
+
+  --amber: #f59e0b;
+  --amber-bright: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, 0.15);
+
+  --emerald: #10b981;
+  --emerald-bright: #34d399;
+  --emerald-soft: rgba(16, 185, 129, 0.14);
+
+  --crimson: #ef4444;
+  --crimson-bright: #f87171;
+  --crimson-soft: rgba(239, 68, 68, 0.16);
+
+  --stage-bg-top: #0d1624;
+  --stage-bg-bottom: #05080d;
+  --grid-line: rgba(34, 211, 238, 0.06);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #edf1f6;
+  --bg-subtle: #e4eaf2;
+  --surface: #ffffff;
+  --surface-elevated: #f6f8fb;
+  --surface-hover: #eaeff6;
+  --border: #cfd9e6;
+  --border-strong: #aebed2;
+  --ink: #0a101a;
+  --ink-secondary: #334155;
+  --muted: #5b6b82;
+
+  --cyan: #0891b2;
+  --cyan-bright: #0e7490;
+  --cyan-soft: rgba(8, 145, 178, 0.12);
+
+  --amber: #d97706;
+  --amber-bright: #b45309;
+  --amber-soft: rgba(217, 119, 6, 0.12);
+
+  --emerald: #059669;
+  --emerald-bright: #047857;
+  --emerald-soft: rgba(5, 150, 105, 0.12);
+
+  --crimson: #dc2626;
+  --crimson-bright: #b91c1c;
+  --crimson-soft: rgba(220, 38, 38, 0.12);
+
+  --stage-bg-top: #dce5f0;
+  --stage-bg-bottom: #c9d5e4;
+  --grid-line: rgba(15, 23, 42, 0.06);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: clip;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-display {
+  font-family: 'Space Grotesk', 'Inter', system-ui, sans-serif;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cad-grid {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.stage-radial {
+  background: radial-gradient(
+    ellipse 80% 70% at 50% 42%,
+    var(--stage-bg-top) 0%,
+    var(--stage-bg-bottom) 100%
+  );
+}
+
+/* Precision CNC Industrial Sliders */
+input[type="range"].af-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].af-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--cyan-bright);
+  border: 2px solid var(--bg);
+  box-shadow: 0 0 0 1px var(--cyan);
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+input[type="range"].af-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].af-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--cyan-bright);
+  border: 2px solid var(--bg);
+  box-shadow: 0 0 0 1px var(--cyan);
+}
+
+input[type="range"].af-slider-amber::-webkit-slider-thumb {
+  background: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber);
+}
+
+input[type="range"].af-slider-amber::-moz-range-thumb {
+  background: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber);
+}
+
+input[type="range"].af-slider-emerald::-webkit-slider-thumb {
+  background: var(--emerald);
+  box-shadow: 0 0 0 1px var(--emerald);
+}
+
+input[type="range"].af-slider-emerald::-moz-range-thumb {
+  background: var(--emerald);
+  box-shadow: 0 0 0 1px var(--emerald);
+}
+
+/* Thermal Ironbow gradient bar */
+.ironbow-gradient {
+  background: linear-gradient(
+    90deg,
+    #0b0724 0%,
+    #3b0a63 22%,
+    #9f1f63 45%,
+    #e85d1a 68%,
+    #facc15 86%,
+    #fff8dc 100%
+  );
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+/* Printable A4 Factory Shift Dossier */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0a101a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+}
