@@ -1,0 +1,99 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aeroforge-web
+    ports:
+      - "4383:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - aeroforge-net
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aeroforge-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__TimescaleDb: Host=timescaledb;Port=5432;Database=aeroforge_scada;Username=aeroforge;Password=${TIMESCALEDB_PASSWORD:-aeroforge_dev_2026}
+      ConnectionStrings__Redis: redis:6379
+      OpcUaBridge__MqttHost: mosquitto
+      OpcUaBridge__MqttPort: "1883"
+    ports:
+      - "8080:8080"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - aeroforge-net
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: aeroforge-timescaledb
+    environment:
+      POSTGRES_DB: aeroforge_scada
+      POSTGRES_USER: aeroforge
+      POSTGRES_PASSWORD: ${TIMESCALEDB_PASSWORD:-aeroforge_dev_2026}
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./infra/timescaledb/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aeroforge -d aeroforge_scada"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - aeroforge-net
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: aeroforge-mosquitto-opcua
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    restart: unless-stopped
+    networks:
+      - aeroforge-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: aeroforge-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - aeroforge-net
+
+networks:
+  aeroforge-net:
+    driver: bridge
+
+volumes:
+  timescale_data:
+  mosquitto_data:
+  redis_data:

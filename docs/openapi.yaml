@@ -1,0 +1,412 @@
+openapi: 3.1.0
+info:
+  title: AeroForge 3D Digital Twin — Industry 4.0 SCADA API
+  version: 2.0.0
+  description: |
+    Production `.NET 10` Minimal API backing the AeroForge 3D Digital Twin smart factory platform.
+    Provides deterministic 6-axis CNC Forward/Inverse Kinematics & G-Code safety envelope validation
+    (`Z >= 120mm` table collision guard), ISO 10816-3 vibration diagnostics with Weibull RUL survival math
+    and automated AI work-order generation, and Vietnam EVN 3-tier industrial solar + BESS peak-shaving optimization.
+  contact:
+    name: Truong Van Tinh — Solution Architect
+    url: https://github.com/tvt987/aeroforge-digital-twin
+    email: tinhkun102@gmail.com
+  license:
+    name: Enterprise Industrial License
+servers:
+  - url: http://localhost:8080
+    description: Local .NET 10 SCADA API
+  - url: http://localhost:4383
+    description: Docker Compose Nginx Reverse Proxy
+
+tags:
+  - name: System
+    description: Health & telemetry gateway status
+  - name: RobotKinematics
+    description: 6-axis KR-60 CNC G-Code trajectory validation & collision safety interlock
+  - name: PredictiveMaintenance
+    description: ISO 10816-3 vibration classification, Weibull RUL & automated AI work orders
+  - name: EnergyMicrogrid
+    description: Vietnam EVN 3-tier industrial tariff & solar/BESS peak-shaving optimization
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Check SCADA API liveness and runtime version
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version, runtime, protocol, timestampUtc]
+                properties:
+                  status:
+                    type: string
+                    example: healthy
+                  service:
+                    type: string
+                    example: AeroForge.Api
+                  version:
+                    type: string
+                    example: 2.0.0
+                  runtime:
+                    type: string
+                    example: ".NET 10.0"
+                  protocol:
+                    type: string
+                    example: "OPC-UA / REST SCADA v1"
+                  timestampUtc:
+                    type: string
+                    format: date-time
+
+  /api/v1/robot/validate-program:
+    post:
+      tags: [RobotKinematics]
+      operationId: validateRobotProgram
+      summary: Validate multi-step 6-axis G-Code / waypoint sequence against joint limits & Z >= 120mm collision guard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValidateProgramRequest"
+            examples:
+              weldSequence:
+                summary: Safe 6-axis laser seam weld sequence
+                value:
+                  payloadKg: 16
+                  waypoints:
+                    - id: wp-10
+                      label: Rapid Approach
+                      command: G00
+                      angles: { j1: -42, j2: 14, j3: 18, j4: 34, j5: 0, gripper: 82 }
+                      feedRateMmS: 450
+                      dwellSec: 0
+                    - id: wp-20
+                      label: Laser Beam Enable
+                      command: M03
+                      angles: { j1: 14, j2: 28, j3: 20, j4: 34, j5: -36, gripper: 14 }
+                      feedRateMmS: 180
+                      dwellSec: 0.4
+                    - id: wp-30
+                      label: Linear Weld Seam
+                      command: G01
+                      angles: { j1: 34, j2: 29, j3: 16, j4: 38, j5: 42, gripper: 14 }
+                      feedRateMmS: 160
+                      dwellSec: 0
+                    - id: wp-40
+                      label: Laser Beam Off
+                      command: M05
+                      angles: { j1: 34, j2: 24, j3: 14, j4: 34, j5: 18, gripper: 16 }
+                      feedRateMmS: 220
+                      dwellSec: 0.4
+                    - id: wp-50
+                      label: Optical Seam Dwell
+                      command: G04
+                      angles: { j1: 28, j2: 20, j3: 12, j4: 30, j5: 0, gripper: 22 }
+                      feedRateMmS: 200
+                      dwellSec: 1.4
+      responses:
+        "200":
+          description: Validation dossier including safety envelope status, TCP path, cycle time, and ISO 6983 listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidateProgramResponse"
+        "400":
+          description: Malformed request, empty program, or payload outside 0..60 kg
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/diagnostics/vibration-rul:
+    post:
+      tags: [PredictiveMaintenance]
+      operationId: analyzeVibrationRul
+      summary: Compute ISO 10816-3 zone, Weibull RUL survival hours, downtime ROI, and auto-generate AI Work Orders for Zone C/D
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VibrationRulRequest"
+            examples:
+              zoneDBearingCrack:
+                summary: Critical Zone D Inner-Race Bearing Spalling (BPFI 388Hz)
+                value:
+                  assetCode: CNC-SPINDLE-02
+                  rmsVelocityMmS: 13.85
+                  spindleTempC: 112.2
+                  bpfiAmplitudeMmS: 10.19
+                  operatingHours: 1450
+                  downtimeCostPerHrVnd: 48000000
+                  plannedEventsPerYear: 6
+      responses:
+        "200":
+          description: ISO 10816 zone, Weibull RUL telemetry, ROI estimate, and generated AI Work Orders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VibrationRulResponse"
+        "400":
+          description: Invalid vibration RMS or spindle temperature bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/energy/evn-optimize:
+    post:
+      tags: [EnergyMicrogrid]
+      operationId: optimizeEvnEnergy
+      summary: Optimize 24-hour rooftop solar PV + LFP BESS peak-shaving dispatch across Vietnam EVN 3-tier industrial tariffs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvnOptimizeRequest"
+            examples:
+              standardPlant:
+                summary: 450 kWp Rooftop Solar + 600 kWh LFP BESS (85% 3-shift load)
+                value:
+                  solarKwp: 450
+                  bessKwh: 600
+                  shiftUtilizationPct: 85
+                  activeFaultPenaltyKw: 0
+      responses:
+        "200":
+          description: 24-hour EVN dispatch schedule, monthly/annual VND & USD savings, CO2e avoided, and payback years
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvnOptimizeResponse"
+        "400":
+          description: Capacity or shift utilization outside allowed bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+components:
+  schemas:
+    JointAngles:
+      type: object
+      required: [j1, j2, j3, j4, j5]
+      properties:
+        j1: { type: number, minimum: -170, maximum: 170 }
+        j2: { type: number, minimum: -65, maximum: 85 }
+        j3: { type: number, minimum: -120, maximum: 75 }
+        j4: { type: number, minimum: -110, maximum: 110 }
+        j5: { type: number, minimum: -180, maximum: 180 }
+        gripper: { type: number, minimum: 0, maximum: 100, default: 75 }
+
+    Point3DMm:
+      type: object
+      required: [x, y, z]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        z: { type: number }
+
+    GCodeWaypointRequest:
+      type: object
+      required: [id, label, command, angles]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        command:
+          type: string
+          enum: [G00, G01, G04, M03, M05]
+        angles:
+          $ref: "#/components/schemas/JointAngles"
+        feedRateMmS: { type: number, default: 180 }
+        dwellSec: { type: number, default: 0 }
+
+    ValidateProgramRequest:
+      type: object
+      properties:
+        waypoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/GCodeWaypointRequest"
+        rawGCodeScript:
+          type: string
+          description: Optional ISO 6983 G-Code text parsed into waypoints when waypoints[] is omitted
+        payloadKg:
+          type: number
+          minimum: 0
+          maximum: 60
+          default: 14
+
+    SafetyViolation:
+      type: object
+      required: [waypointIndex, waypointId, code, severity, message, measuredValue, limitValue]
+      properties:
+        waypointIndex: { type: integer }
+        waypointId: { type: string }
+        code:
+          type: string
+          enum: [FLOOR_COLLISION, JOINT_LIMIT, INNER_SINGULARITY, REACH_EXCEEDED, INVALID_FEED, UNSUPPORTED_COMMAND, EMPTY_PROGRAM]
+        severity: { type: string, enum: [error, warning] }
+        message: { type: string }
+        measuredValue: { type: number }
+        limitValue: { type: number }
+
+    ValidatedTcpPoint:
+      type: object
+      required: [index, waypointId, command, label, tcpMm, clearanceZMm, segmentDistanceMm, segmentDurationSec, laserActive, isSafe]
+      properties:
+        index: { type: integer }
+        waypointId: { type: string }
+        command: { type: string }
+        label: { type: string }
+        tcpMm: { $ref: "#/components/schemas/Point3DMm" }
+        clearanceZMm: { type: number }
+        segmentDistanceMm: { type: number }
+        segmentDurationSec: { type: number }
+        laserActive: { type: boolean }
+        isSafe: { type: boolean }
+
+    ValidateProgramResponse:
+      type: object
+      required: [valid, safeToExecute, totalCycleTimeSec, totalPathLengthMm, laserOnDurationSec, minClearanceZMm, tcpPath, violations, gCodeListing]
+      properties:
+        valid: { type: boolean }
+        safeToExecute: { type: boolean }
+        totalCycleTimeSec: { type: number }
+        totalPathLengthMm: { type: number }
+        laserOnDurationSec: { type: number }
+        minClearanceZMm: { type: number }
+        tcpPath:
+          type: array
+          items: { $ref: "#/components/schemas/ValidatedTcpPoint" }
+        violations:
+          type: array
+          items: { $ref: "#/components/schemas/SafetyViolation" }
+        gCodeListing: { type: string }
+
+    VibrationRulRequest:
+      type: object
+      required: [assetCode, rmsVelocityMmS, spindleTempC]
+      properties:
+        assetCode: { type: string, example: CNC-SPINDLE-02 }
+        rmsVelocityMmS: { type: number, minimum: 0, maximum: 120 }
+        spindleTempC: { type: number, minimum: 0, maximum: 220 }
+        bpfiAmplitudeMmS: { type: number, default: 0.34 }
+        operatingHours: { type: number, default: 1450 }
+        downtimeCostPerHrVnd: { type: number, default: 48000000 }
+        plannedEventsPerYear: { type: integer, minimum: 1, maximum: 24, default: 6 }
+
+    SparePartBomLine:
+      type: object
+      required: [sku, name, quantity, unitCostVnd]
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        quantity: { type: integer }
+        unitCostVnd: { type: integer, format: int64 }
+
+    AiWorkOrder:
+      type: object
+      required: [workOrderId, priority, assetCode, title, diagnosis, estimatedRepairMin, downtimePreventedVnd, bomTotalVnd, spareParts, recommendedAction]
+      properties:
+        workOrderId: { type: string }
+        priority: { type: string, enum: [P1-CRITICAL, P2-HIGH] }
+        assetCode: { type: string }
+        title: { type: string }
+        diagnosis: { type: string }
+        estimatedRepairMin: { type: integer }
+        downtimePreventedVnd: { type: integer, format: int64 }
+        bomTotalVnd: { type: integer, format: int64 }
+        spareParts:
+          type: array
+          items: { $ref: "#/components/schemas/SparePartBomLine" }
+        recommendedAction: { type: string }
+
+    MaintenanceRoiSummary:
+      type: object
+      required: [liveRiskMultiplier, avoidedDowntimeHoursPerYear, plannedAnnualCostVnd, reactiveAnnualCostVnd, annualOpexSavingsVnd, annualOpexSavingsUsd, roiPct]
+      properties:
+        liveRiskMultiplier: { type: number }
+        avoidedDowntimeHoursPerYear: { type: number }
+        plannedAnnualCostVnd: { type: integer, format: int64 }
+        reactiveAnnualCostVnd: { type: integer, format: int64 }
+        annualOpexSavingsVnd: { type: integer, format: int64 }
+        annualOpexSavingsUsd: { type: integer, format: int64 }
+        roiPct: { type: integer }
+
+    VibrationRulResponse:
+      type: object
+      required: [assetCode, rmsVelocityMmS, iso10816Zone, severityLevel, rulHours, healthIndexPct, failureProbability30dPct, mtbfHours, stressMultiplier, workOrders, roiEstimate]
+      properties:
+        assetCode: { type: string }
+        rmsVelocityMmS: { type: number }
+        iso10816Zone: { type: string, enum: [A, B, C, D] }
+        severityLevel: { type: string, enum: [nominal, warning, critical] }
+        rulHours: { type: integer }
+        healthIndexPct: { type: integer }
+        failureProbability30dPct: { type: number }
+        mtbfHours: { type: integer }
+        stressMultiplier: { type: number }
+        workOrders:
+          type: array
+          items: { $ref: "#/components/schemas/AiWorkOrder" }
+        roiEstimate:
+          $ref: "#/components/schemas/MaintenanceRoiSummary"
+
+    EvnOptimizeRequest:
+      type: object
+      properties:
+        solarKwp: { type: number, minimum: 0, maximum: 2000, default: 450 }
+        bessKwh: { type: number, minimum: 0, maximum: 2400, default: 500 }
+        shiftUtilizationPct: { type: number, minimum: 40, maximum: 100, default: 85 }
+        activeFaultPenaltyKw: { type: number, minimum: 0, default: 0 }
+
+    HourlyDispatchPoint:
+      type: object
+      required: [hour, tariffTier, tariffVndPerKwh, factoryLoadKw, solarGenKw, bessDispatchKw, netGridKw, baselineCostVnd, optimizedCostVnd]
+      properties:
+        hour: { type: integer, minimum: 0, maximum: 23 }
+        tariffTier: { type: string, enum: [off-peak, normal, peak] }
+        tariffVndPerKwh: { type: integer }
+        factoryLoadKw: { type: number }
+        solarGenKw: { type: number }
+        bessDispatchKw: { type: number }
+        netGridKw: { type: number }
+        baselineCostVnd: { type: integer, format: int64 }
+        optimizedCostVnd: { type: integer, format: int64 }
+
+    EvnOptimizeResponse:
+      type: object
+      required: [hourly, dailyLoadKwh, dailySolarKwh, monthlyBaselineVnd, monthlyOptimizedVnd, monthlySavingsVnd, annualSavingsVnd, annualSavingsUsd, savingsPct, peakShavingPct, solarSelfConsumptionPct, annualCo2AvoidedTons, capexVnd, paybackYears]
+      properties:
+        hourly:
+          type: array
+          items: { $ref: "#/components/schemas/HourlyDispatchPoint" }
+        dailyLoadKwh: { type: integer }
+        dailySolarKwh: { type: integer }
+        monthlyBaselineVnd: { type: integer, format: int64 }
+        monthlyOptimizedVnd: { type: integer, format: int64 }
+        monthlySavingsVnd: { type: integer, format: int64 }
+        annualSavingsVnd: { type: integer, format: int64 }
+        annualSavingsUsd: { type: integer, format: int64 }
+        savingsPct: { type: number }
+        peakShavingPct: { type: number }
+        solarSelfConsumptionPct: { type: number }
+        annualCo2AvoidedTons: { type: number }
+        capexVnd: { type: integer, format: int64 }
+        paybackYears: { type: number }
+
+    ProblemDetails:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }

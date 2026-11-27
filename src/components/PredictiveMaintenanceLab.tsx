@@ -1,11 +1,17 @@
+import { useMemo, useState } from 'react';
 import { FAULT_CATALOG } from '../data/factoryCatalog';
-import { formatCompactVnd, formatVnd, I18N } from '../data/i18n';
+import { formatCompactVnd, formatUsd, formatVnd, I18N } from '../data/i18n';
 import { FFT_HARMONICS_HZ } from '../engines/factoryTwin';
+import {
+  computePredictiveMaintenanceRoi,
+  DEFAULT_MAINTENANCE_ROI_INPUT,
+} from '../engines/gcodeSequencerEngine';
 import type {
   ActiveFaults,
   FaultId,
   Iso10816Zone,
   Lang,
+  MaintenanceRoiInput,
   OeeTelemetry,
   PredictiveWorkOrder,
   VibrationFftResult,
@@ -13,6 +19,7 @@ import type {
 } from '../types/factory';
 import {
   AlertIcon,
+  CalculatorIcon,
   ResetIcon,
   ShieldCheckIcon,
   WaveformIcon,
@@ -68,6 +75,12 @@ export function PredictiveMaintenanceLab({
   const t = I18N[lang];
   const anyFault = Object.values(activeFaults).some(Boolean);
   const isoStyle = zoneStyles(fft.isoZone);
+
+  const [roiInput, setRoiInput] = useState<MaintenanceRoiInput>(DEFAULT_MAINTENANCE_ROI_INPUT);
+  const roi = useMemo(
+    () => computePredictiveMaintenanceRoi(roiInput, fft, rul, telemetry),
+    [roiInput, fft, rul, telemetry],
+  );
 
   // Build Bearing Vibration FFT SVG Spectrum coordinates (0..2500 Hz -> width 560, height 200)
   const fftW = 560;
@@ -144,7 +157,7 @@ export function PredictiveMaintenanceLab({
           <div>
             <div className="flex items-center gap-2">
               <span className="rounded-[2px] bg-[var(--cobalt)] px-1.5 py-0.5 font-mono-tech text-[10px] font-bold tracking-wider text-[var(--on-cobalt)]">
-                SEC-02
+                SEC-03
               </span>
               <span className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--cobalt)]">
                 {t.sectionPredictiveEyebrow}
@@ -739,7 +752,279 @@ export function PredictiveMaintenanceLab({
             )}
           </div>
         </div>
+
+        {/* Predictive Maintenance Downtime ROI Simulator (Linked to Live ISO 10816 FFT & Weibull RUL) */}
+        <div
+          data-testid="maintenance-roi-simulator"
+          className="mt-4 overflow-hidden rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface-elevated)] px-4 py-2.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <CalculatorIcon className="h-4 w-4 text-[var(--cobalt)]" />
+                <h3 className="font-display text-sm font-bold text-[var(--ink)]">
+                  {t.roiTitle}
+                </h3>
+              </div>
+              <p className="font-mono-tech mt-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                MOD-ROI-OPEX · {t.roiSub}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono-tech text-[10px]">
+              <span
+                data-testid="roi-live-urgency"
+                className={`rounded-[3px] border px-2 py-0.5 font-bold uppercase ${
+                  roi.liveUrgencyLevel === 'critical'
+                    ? 'border-[var(--crimson)] bg-[var(--crimson-soft)] text-[var(--crimson-bright)]'
+                    : roi.liveUrgencyLevel === 'elevated'
+                      ? 'border-[var(--amber)] bg-[var(--amber-soft)] text-[var(--amber-bright)]'
+                      : 'border-[var(--emerald)] bg-[var(--emerald-soft)] text-[var(--emerald-bright)]'
+                }`}
+              >
+                {t.roiLiveFactor}: {roi.liveRiskMultiplier.toFixed(2)}x · Z-{fft.isoZone} · RUL ~{roi.projectedFailureWindowDays}d
+              </span>
+            </div>
+          </div>
+
+          <div className="grid gap-5 p-4 lg:grid-cols-12">
+            {/* Interactive Factory Cost Parameter Sliders (5 cols) */}
+            <div className="space-y-3 lg:col-span-5">
+              <div>
+                <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px]">
+                  <label htmlFor="roi-downtime-rate" className="font-semibold text-[var(--ink-secondary)]">
+                    {t.roiDowntimeRate}
+                  </label>
+                  <span className="font-bold text-[var(--cobalt)]">
+                    {(roiInput.downtimeCostPerHrVnd / 1_000_000).toFixed(0)}M VND /{' '}
+                    {formatUsd(roiInput.downtimeCostPerHrVnd / roiInput.usdExchangeRateVnd)}
+                  </span>
+                </div>
+                <input
+                  id="roi-downtime-rate"
+                  data-testid="roi-downtime-slider"
+                  type="range"
+                  min={15}
+                  max={120}
+                  step={3}
+                  value={Math.round(roiInput.downtimeCostPerHrVnd / 1_000_000)}
+                  onChange={(e) =>
+                    setRoiInput((prev) => ({
+                      ...prev,
+                      downtimeCostPerHrVnd: Number(e.target.value) * 1_000_000,
+                    }))
+                  }
+                  className="af-slider"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px]">
+                  <label htmlFor="roi-breakdown-hrs" className="font-semibold text-[var(--ink-secondary)]">
+                    {t.roiBreakdownHrs}
+                  </label>
+                  <span className="font-bold text-[var(--ink)]">
+                    {roiInput.avgUnplannedBreakdownHrs}h vs {roiInput.plannedSwapHrs}h PM
+                  </span>
+                </div>
+                <input
+                  id="roi-breakdown-hrs"
+                  data-testid="roi-breakdown-slider"
+                  type="range"
+                  min={4}
+                  max={36}
+                  step={1}
+                  value={roiInput.avgUnplannedBreakdownHrs}
+                  onChange={(e) =>
+                    setRoiInput((prev) => ({
+                      ...prev,
+                      avgUnplannedBreakdownHrs: Number(e.target.value),
+                    }))
+                  }
+                  className="af-slider af-slider-amber"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px]">
+                  <label htmlFor="roi-events-yr" className="font-semibold text-[var(--ink-secondary)]">
+                    {t.roiEventsYear}
+                  </label>
+                  <span className="font-bold text-[var(--ink)]">
+                    {roiInput.plannedEventsPerYear} / yr
+                  </span>
+                </div>
+                <input
+                  id="roi-events-yr"
+                  data-testid="roi-events-slider"
+                  type="range"
+                  min={1}
+                  max={14}
+                  step={1}
+                  value={roiInput.plannedEventsPerYear}
+                  onChange={(e) =>
+                    setRoiInput((prev) => ({
+                      ...prev,
+                      plannedEventsPerYear: Number(e.target.value),
+                    }))
+                  }
+                  className="af-slider af-slider-emerald"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1 font-mono-tech text-[11px]">
+                <div className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] p-2">
+                  <label htmlFor="roi-spare-kit" className="block text-[9px] font-semibold uppercase text-[var(--muted)]">
+                    {t.roiSpareKit}
+                  </label>
+                  <input
+                    id="roi-spare-kit"
+                    type="number"
+                    min={5}
+                    max={80}
+                    step={0.5}
+                    value={Number((roiInput.spareBearingKitVnd / 1_000_000).toFixed(1))}
+                    onChange={(e) =>
+                      setRoiInput((prev) => ({
+                        ...prev,
+                        spareBearingKitVnd: Math.max(1, Number(e.target.value)) * 1_000_000,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-[3px] border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-bold text-[var(--emerald-bright)] outline-none focus:border-[var(--cobalt)]"
+                  />
+                </div>
+                <div className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] p-2">
+                  <label htmlFor="roi-reactive-cost" className="block text-[9px] font-semibold uppercase text-[var(--muted)]">
+                    {t.roiReactiveRepair}
+                  </label>
+                  <input
+                    id="roi-reactive-cost"
+                    type="number"
+                    min={40}
+                    max={500}
+                    step={5}
+                    value={Math.round(roiInput.reactiveBreakdownRepairVnd / 1_000_000)}
+                    onChange={(e) =>
+                      setRoiInput((prev) => ({
+                        ...prev,
+                        reactiveBreakdownRepairVnd: Math.max(20, Number(e.target.value)) * 1_000_000,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-[3px] border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-bold text-[var(--crimson-bright)] outline-none focus:border-[var(--cobalt)]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Financial OPEX & Avoided Downtime Dashboard (7 cols) */}
+            <div className="flex flex-col justify-between gap-3 lg:col-span-7">
+              <div className="grid gap-2.5 sm:grid-cols-3 font-mono-tech">
+                <div className="rounded-[4px] border border-l-[3px] border-[var(--emerald)]/50 border-l-[var(--emerald)] bg-[var(--emerald-soft)] p-3">
+                  <span className="block text-[9px] font-bold uppercase text-[var(--muted)]">
+                    {t.roiAnnualSavings}
+                  </span>
+                  <span
+                    data-testid="roi-annual-savings-vnd"
+                    className="mt-1 block text-base font-bold text-[var(--emerald-bright)]"
+                  >
+                    {formatCompactVnd(roi.annualOpexSavingsVnd, lang)}
+                  </span>
+                  <span
+                    data-testid="roi-annual-savings-usd"
+                    className="text-xs font-bold text-[var(--ink)]"
+                  >
+                    {formatUsd(roi.annualOpexSavingsUsd)} / yr
+                  </span>
+                </div>
+
+                <div className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] p-3">
+                  <span className="block text-[9px] font-bold uppercase text-[var(--muted)]">
+                    {t.roiAvoidedHrs}
+                  </span>
+                  <span
+                    data-testid="roi-avoided-hours"
+                    className="mt-1 block text-base font-bold text-[var(--cobalt)]"
+                  >
+                    {roi.avoidedDowntimeHoursPerYear.toFixed(1)} hrs
+                  </span>
+                  <span className="text-[10px] text-[var(--ink-secondary)]">
+                    {formatCompactVnd(roi.avoidedDowntimeValueVnd, lang)} saved
+                  </span>
+                </div>
+
+                <div className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] p-3">
+                  <span className="block text-[9px] font-bold uppercase text-[var(--muted)]">
+                    {t.roiPayback}
+                  </span>
+                  <span className="mt-1 block text-base font-bold text-[var(--amber-bright)]">
+                    {roi.paybackMonths.toFixed(1)} mo
+                  </span>
+                  <span className="text-[10px] font-bold text-[var(--ink)]">
+                    ROI {roi.roiPct.toLocaleString('en-US')}%
+                  </span>
+                </div>
+              </div>
+
+              {/* Planned Preventive Bearing vs Reactive Breakdown Cost Comparison Bars */}
+              <div className="rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] p-3 font-mono-tech text-[11px]">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                    {t.roiPlannedVsReactive}
+                  </span>
+                  <span className="text-[10px] font-bold text-[var(--emerald-bright)]">
+                    -{Math.round((roi.annualOpexSavingsVnd / Math.max(1, roi.reactiveAnnualCostVnd)) * 100)}% OPEX
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[10px]">
+                      <span className="font-semibold text-[var(--crimson-bright)]">
+                        Reactive Breakdown (Unplanned Stoppage + Rebuild)
+                      </span>
+                      <span className="font-bold text-[var(--ink)]">
+                        {formatCompactVnd(roi.reactiveAnnualCostVnd, lang)} ({formatUsd(roi.reactiveAnnualCostVnd / roiInput.usdExchangeRateVnd)})
+                      </span>
+                    </div>
+                    <div className="h-3 overflow-hidden rounded-[2px] border border-[var(--border)] bg-[var(--bg-inset)]">
+                      <div className="h-full w-full bg-[var(--crimson)]" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[10px]">
+                      <span className="font-semibold text-[var(--emerald-bright)]">
+                        Predictive SKF Bearing Swap (Planned Off-Shift)
+                      </span>
+                      <span className="font-bold text-[var(--ink)]">
+                        {formatCompactVnd(roi.plannedAnnualCostVnd, lang)} ({formatUsd(roi.plannedAnnualCostVnd / roiInput.usdExchangeRateVnd)})
+                      </span>
+                    </div>
+                    <div className="h-3 overflow-hidden rounded-[2px] border border-[var(--border)] bg-[var(--bg-inset)]">
+                      <div
+                        className="h-full bg-[var(--emerald)] transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            3,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (roi.plannedAnnualCostVnd / Math.max(1, roi.reactiveAnnualCostVnd)) * 100,
+                              ),
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   );
 }
+
+export default PredictiveMaintenanceLab;

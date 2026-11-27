@@ -197,3 +197,79 @@ export function CpuNodeIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function PlayIcon({ className = 'w-3.5 h-3.5' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <polygon points="6,4 20,12 6,20" />
+    </svg>
+  );
+}
+
+export function PauseIcon({ className = 'w-3.5 h-3.5' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="5" y="4" width="5" height="16" rx="0.5" />
+      <rect x="14" y="4" width="5" height="16" rx="0.5" />
+    </svg>
+  );
+}
+
+export function StopIcon({ className = 'w-3.5 h-3.5' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="5" y="5" width="14" height="14" rx="1" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className = 'w-3.5 h-3.5' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+      <path d="M12 5v14M5 12h14" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ className = 'w-3.5 h-3.5' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon({ className = 'w-3 h-3' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className={className} aria-hidden="true">
+      <path d="M12 19V5M5 12l7-7 7 7" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+export function ArrowDownIcon({ className = 'w-3 h-3' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className={className} aria-hidden="true">
+      <path d="M12 5v14M5 12l7 7 7-7" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+export function CodeTerminalIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="m7 9 3 3-3 3M13 15h4" strokeLinecap="square" />
+    </svg>
+  );
+}
+
+export function CalculatorIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <rect x="4" y="2" width="16" height="20" rx="2" />
+      <rect x="7" y="5" width="10" height="4" />
+      <path d="M8 13h2M14 13h2M8 17h2M14 17h2" strokeLinecap="square" />
+    </svg>
+  );
+}

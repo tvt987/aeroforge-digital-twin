@@ -61,7 +61,7 @@ export function EnergyCarbonPanel({
         <div className="mb-5 border-b border-[var(--border)] pb-4">
           <div className="flex items-center gap-2">
             <span className="rounded-[2px] bg-[var(--emerald)] px-1.5 py-0.5 font-mono-tech text-[10px] font-bold tracking-wider text-[var(--on-emerald)]">
-              SEC-03
+              SEC-04
             </span>
             <span className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--emerald-bright)]">
               {t.sectionEnergyEyebrow}
@@ -406,3 +406,5 @@ export function EnergyCarbonPanel({
     </section>
   );
 }
+
+export default EnergyCarbonPanel;

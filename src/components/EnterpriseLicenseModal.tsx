@@ -173,3 +173,5 @@ export function EnterpriseLicenseModal({
     </div>
   );
 }
+
+export default EnterpriseLicenseModal;

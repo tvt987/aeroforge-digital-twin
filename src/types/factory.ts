@@ -9,7 +9,101 @@ export type CameraPresetId =
   | 'cad-top'
   | 'agv-corridor';
 
-export type RobotControlMode = 'auto' | 'manual';
+export type RobotControlMode = 'auto' | 'manual' | 'gcode';
+
+export type GCodeCommand = 'G00' | 'G01' | 'G04' | 'M03' | 'M05';
+
+export interface GCodeWaypoint {
+  id: string;
+  label: string;
+  command: GCodeCommand;
+  angles: JointAnglesDeg;
+  feedRateMmS: number;
+  dwellSec: number;
+  comment?: string;
+}
+
+export type SafetyViolationCode =
+  | 'FLOOR_COLLISION'
+  | 'JOINT_LIMIT'
+  | 'INNER_SINGULARITY'
+  | 'REACH_EXCEEDED'
+  | 'INVALID_FEED';
+
+export interface WaypointSafetyViolation {
+  waypointIndex: number;
+  waypointId: string;
+  code: SafetyViolationCode;
+  severity: 'error' | 'warning';
+  messageEn: string;
+  messageVi: string;
+  measuredValue: number;
+  limitValue: number;
+}
+
+export interface ValidatedWaypointSegment {
+  index: number;
+  waypoint: GCodeWaypoint;
+  tcpMm: Point3Dmm;
+  clearanceZMm: number;
+  horizontalReachMm: number;
+  totalReachMm: number;
+  segmentDistanceMm: number;
+  segmentDurationSec: number;
+  cumulativeStartSec: number;
+  cumulativeEndSec: number;
+  laserActive: boolean;
+  isSafe: boolean;
+}
+
+export interface GCodeProgramValidationResult {
+  valid: boolean;
+  safeToExecute: boolean;
+  totalCycleTimeSec: number;
+  totalPathLengthMm: number;
+  laserOnDurationSec: number;
+  minClearanceZMm: number;
+  segments: ValidatedWaypointSegment[];
+  violations: WaypointSafetyViolation[];
+  gcodeListing: string;
+}
+
+export interface GCodePlaybackSample {
+  angles: JointAnglesDeg;
+  isWelding: boolean;
+  activeWaypointIndex: number;
+  activeCommand: GCodeCommand;
+  activeLabel: string;
+  elapsedSec: number;
+  totalCycleTimeSec: number;
+  progress01: number;
+  tcpMm: Point3Dmm;
+}
+
+export interface MaintenanceRoiInput {
+  downtimeCostPerHrVnd: number;
+  plannedEventsPerYear: number;
+  avgUnplannedBreakdownHrs: number;
+  plannedSwapHrs: number;
+  spareBearingKitVnd: number;
+  reactiveBreakdownRepairVnd: number;
+  usdExchangeRateVnd: number;
+}
+
+export interface MaintenanceRoiResult {
+  liveRiskMultiplier: number;
+  liveUrgencyLevel: 'routine' | 'elevated' | 'critical';
+  projectedFailureWindowDays: number;
+  avoidedDowntimeHoursPerYear: number;
+  plannedAnnualCostVnd: number;
+  reactiveAnnualCostVnd: number;
+  annualOpexSavingsVnd: number;
+  annualOpexSavingsUsd: number;
+  avoidedDowntimeValueVnd: number;
+  partsCostDeltaVnd: number;
+  roiPct: number;
+  paybackMonths: number;
+}
 
 export type IkPresetId = 'pick-conveyor' | 'weld-jig' | 'park-home';
 

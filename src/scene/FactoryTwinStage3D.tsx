@@ -1265,3 +1265,5 @@ export function FactoryTwinStage3D({
     />
   );
 }
+
+export default FactoryTwinStage3D;

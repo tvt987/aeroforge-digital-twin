@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CAMERA_PRESETS,
   IK_TARGET_PRESETS,
@@ -15,17 +15,20 @@ import {
   generateWorkOrders,
 } from './engines/factoryTwin';
 import {
+  DEFAULT_GCODE_WAYPOINTS,
+  sampleGCodeProgram,
+  validateGCodeProgram,
+} from './engines/gcodeSequencerEngine';
+import {
   computeForwardKinematics,
   HOME_JOINT_ANGLES,
   sampleAutoCycle,
   solveInverseKinematics,
 } from './engines/kinematics';
-import { FactoryTwinStage3D } from './scene/FactoryTwinStage3D';
-import { EnergyCarbonPanel } from './components/EnergyCarbonPanel';
-import { EnterpriseLicenseModal } from './components/EnterpriseLicenseModal';
 import {
   AeroForgeLogoIcon,
   CameraIcon,
+  CodeTerminalIcon,
   CpuNodeIcon,
   CrosshairIcon,
   DownloadIcon,
@@ -38,14 +41,13 @@ import {
   ThermalIcon,
   WaveformIcon,
 } from './components/Icons';
-import { PredictiveMaintenanceLab } from './components/PredictiveMaintenanceLab';
 import { RobotKinematicsPanel } from './components/RobotKinematicsPanel';
-import { ShiftPrintDossier } from './components/ShiftPrintDossier';
 import type {
   ActiveFaults,
   CameraPresetId,
   EnergyOptimizerInput,
   FaultId,
+  GCodeWaypoint,
   IkPresetId,
   JointAnglesDeg,
   Lang,
@@ -58,7 +60,22 @@ import {
   triggerTextDownload,
 } from './utils/exportDossier';
 
-type ScadaModuleId = 'factory-stage' | 'predictive-lab' | 'evn-energy';
+const FactoryTwinStage3D = lazy(() => import('./scene/FactoryTwinStage3D'));
+const GCodeSequencerPanel = lazy(() => import('./components/GCodeSequencerPanel'));
+const PredictiveMaintenanceLab = lazy(() => import('./components/PredictiveMaintenanceLab'));
+const EnergyCarbonPanel = lazy(() => import('./components/EnergyCarbonPanel'));
+const EnterpriseLicenseModal = lazy(() => import('./components/EnterpriseLicenseModal'));
+const ShiftPrintDossier = lazy(() => import('./components/ShiftPrintDossier'));
+
+type ScadaModuleId = 'factory-stage' | 'gcode-sequencer' | 'predictive-lab' | 'evn-energy';
+
+function ModuleChunkFallback({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[220px] items-center justify-center border-b border-[var(--border)] bg-[var(--bg-subtle)] p-6 font-mono-tech text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+      INITIALIZING MODULE // {label} ...
+    </div>
+  );
+}
 
 export function App() {
   const [lang, setLang] = useState<Lang>('en');
@@ -73,6 +90,13 @@ export function App() {
   const [manualAngles, setManualAngles] = useState<JointAnglesDeg>(HOME_JOINT_ANGLES);
   const [activeIkPreset, setActiveIkPreset] = useState<IkPresetId | null>(null);
   const [manualWelding, setManualWelding] = useState<boolean>(false);
+
+  // Programmable 6-Axis G-Code Sequencer State
+  const [gcodeWaypoints, setGcodeWaypoints] = useState<GCodeWaypoint[]>(() =>
+    DEFAULT_GCODE_WAYPOINTS.map((w) => ({ ...w, angles: { ...w.angles } })),
+  );
+  const [gcodePlaying, setGcodePlaying] = useState<boolean>(false);
+  const [gcodeElapsedSec, setGcodeElapsedSec] = useState<number>(0);
 
   // Simulation time & live QA vision arch inspection counters (starts in active Laser Weld phase)
   const [simSec, setSimSec] = useState<number>(5.0);
@@ -101,21 +125,49 @@ export function App() {
     document.documentElement.lang = lang;
   }, [lang]);
 
-  // Smooth deterministic simulation clock (20 Hz UI telemetry update for Auto Cycle & AGVs)
+  const gcodeValidation = useMemo(
+    () => validateGCodeProgram(gcodeWaypoints),
+    [gcodeWaypoints],
+  );
+
+  // Safety interlock: immediately stop playback if a user introduces a collision/joint violation
+  useEffect(() => {
+    if (!gcodeValidation.safeToExecute && gcodePlaying) {
+      setGcodePlaying(false);
+    }
+  }, [gcodeValidation.safeToExecute, gcodePlaying]);
+
+  // Smooth deterministic simulation clock (20 Hz UI telemetry update for Auto Cycle, G-Code & AGVs)
   useEffect(() => {
     const id = window.setInterval(() => {
       setSimSec((prev) => prev + 0.05);
+      setGcodeElapsedSec((prev) => (gcodePlaying ? prev + 0.05 : prev));
     }, 50);
     return () => window.clearInterval(id);
-  }, []);
+  }, [gcodePlaying]);
 
   const autoSample = useMemo(() => {
     const cyclePeriodSec = activeFaults['grid-sag'] ? 14.5 : 9.5;
     return sampleAutoCycle(simSec / cyclePeriodSec);
   }, [simSec, activeFaults]);
 
-  const effectiveAngles = robotMode === 'auto' ? autoSample.angles : manualAngles;
-  const effectiveWelding = robotMode === 'auto' ? autoSample.isWelding : manualWelding;
+  const gcodeSample = useMemo(
+    () => sampleGCodeProgram(gcodeWaypoints, gcodeElapsedSec, gcodeValidation),
+    [gcodeWaypoints, gcodeElapsedSec, gcodeValidation],
+  );
+
+  const effectiveAngles =
+    robotMode === 'auto'
+      ? autoSample.angles
+      : robotMode === 'gcode'
+        ? gcodeSample.angles
+        : manualAngles;
+  const effectiveWelding =
+    robotMode === 'auto'
+      ? autoSample.isWelding
+      : robotMode === 'gcode'
+        ? gcodeSample.isWelding
+        : manualWelding;
 
   const fk = useMemo(
     () =>
@@ -220,11 +272,50 @@ export function App() {
       spec.j5Deg,
       spec.gripper,
     );
+    setGcodePlaying(false);
     setRobotMode('manual');
     setActiveIkPreset(presetId);
     setManualAngles(solved.angles);
     setManualWelding(spec.isWelding);
   }, []);
+
+  const handleRobotModeChange = useCallback(
+    (nextMode: RobotControlMode) => {
+      if (nextMode !== 'gcode') {
+        setGcodePlaying(false);
+      } else if (gcodeValidation.safeToExecute) {
+        setGcodePlaying(true);
+      }
+      setRobotMode(nextMode);
+    },
+    [gcodeValidation.safeToExecute],
+  );
+
+  const handleGcodePlay = useCallback(() => {
+    if (!gcodeValidation.safeToExecute) return;
+    setRobotMode('gcode');
+    setGcodePlaying(true);
+  }, [gcodeValidation.safeToExecute]);
+
+  const handleGcodePause = useCallback(() => {
+    setGcodePlaying(false);
+  }, []);
+
+  const handleGcodeStop = useCallback(() => {
+    setGcodePlaying(false);
+    setGcodeElapsedSec(0);
+  }, []);
+
+  const handleGcodeJump = useCallback(
+    (index: number) => {
+      const seg = gcodeValidation.segments[index];
+      if (!seg) return;
+      setRobotMode('gcode');
+      setGcodePlaying(false);
+      setGcodeElapsedSec(seg.cumulativeStartSec + 0.05);
+    },
+    [gcodeValidation.segments],
+  );
 
   const buildExportPayload = () => ({
     timestampIso: new Date().toISOString(),
@@ -263,7 +354,7 @@ export function App() {
     sub: string;
     metric: string;
     alert?: boolean;
-    icon: 'floor' | 'fft' | 'energy';
+    icon: 'floor' | 'gcode' | 'fft' | 'energy';
   }> = [
     {
       id: 'factory-stage',
@@ -275,17 +366,28 @@ export function App() {
       icon: 'floor',
     },
     {
-      id: 'predictive-lab',
+      id: 'gcode-sequencer',
       code: '02',
+      label: t.navGcode,
+      sub: 'ISO 6983 // Z>=120',
+      metric: gcodeValidation.safeToExecute
+        ? `${gcodeValidation.totalCycleTimeSec.toFixed(1)}s`
+        : 'LOCK',
+      alert: !gcodeValidation.safeToExecute,
+      icon: 'gcode',
+    },
+    {
+      id: 'predictive-lab',
+      code: '03',
       label: t.navPredictive,
-      sub: 'ISO 10816-3',
+      sub: 'ISO 10816-3 + ROI',
       metric: `Z-${fft.isoZone}`,
       alert: fft.isoZone === 'D' || fft.isoZone === 'C',
       icon: 'fft',
     },
     {
       id: 'evn-energy',
-      code: '03',
+      code: '04',
       label: t.navEnergy,
       sub: 'EVN 22KV 3-TIER',
       metric: `-${energyResult.savingsPct.toFixed(0)}%`,
@@ -301,8 +403,19 @@ export function App() {
   }> = [
     {
       code: 'KR-60 6-AXIS',
-      readout: robotMode === 'auto' ? 'AUTO' : 'MANUAL',
-      status: activeFaults['grid-sag'] ? 'warning' : 'nominal',
+      readout:
+        robotMode === 'auto'
+          ? 'AUTO'
+          : robotMode === 'gcode'
+            ? gcodePlaying
+              ? 'G-CODE'
+              : 'HOLD'
+            : 'MANUAL',
+      status: !gcodeValidation.safeToExecute
+        ? 'critical'
+        : activeFaults['grid-sag']
+          ? 'warning'
+          : 'nominal',
       onSelect: () => {
         handleCameraPreset('robot-cell');
         handleNavigateModule('factory-stage');
@@ -477,7 +590,7 @@ export function App() {
         {/* Mobile & Tablet Structured SCADA Module Tab Bar (< xl) */}
         <nav
           aria-label="SCADA module tabs"
-          className="grid grid-cols-3 divide-x divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] xl:hidden"
+          className="grid grid-cols-2 divide-x divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] sm:grid-cols-4 sm:divide-y-0 xl:hidden"
         >
           {scadaTabs.map((tab) => {
             const active = activeModule === tab.id;
@@ -512,7 +625,7 @@ export function App() {
                   {t.scadaModules}
                 </span>
                 <span className="font-mono-tech text-[9px] font-bold text-[var(--cobalt)]">
-                  3 ACTIVE
+                  4 ACTIVE
                 </span>
               </div>
 
@@ -533,6 +646,13 @@ export function App() {
                       <div className="flex min-w-0 items-center gap-2">
                         {tab.icon === 'floor' && (
                           <LayersGridIcon
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
+                            }`}
+                          />
+                        )}
+                        {tab.icon === 'gcode' && (
+                          <CodeTerminalIcon
                             className={`h-3.5 w-3.5 shrink-0 ${
                               active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
                             }`}
@@ -797,16 +917,24 @@ export function App() {
 
                   {/* Three.js Precision CAD Viewport Canvas + Subtle Blueprint Corner Reticles */}
                   <div className="relative min-w-0 flex-1">
-                    <FactoryTwinStage3D
-                      cameraPreset={cameraPreset}
-                      thermalMode={thermalMode}
-                      theme={theme}
-                      jointAngles={effectiveAngles}
-                      isWelding={effectiveWelding}
-                      activeFaults={activeFaults}
-                      telemetry={telemetry}
-                      onQaInspect={handleQaInspect}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="flex h-full min-h-[380px] items-center justify-center bg-[var(--cad-viewport-bg)] font-mono-tech text-xs font-bold uppercase tracking-wider text-[#94a3b8]">
+                          INITIALIZING 3D WEBGL CAD VIEWPORT ...
+                        </div>
+                      }
+                    >
+                      <FactoryTwinStage3D
+                        cameraPreset={cameraPreset}
+                        thermalMode={thermalMode}
+                        theme={theme}
+                        jointAngles={effectiveAngles}
+                        isWelding={effectiveWelding}
+                        activeFaults={activeFaults}
+                        telemetry={telemetry}
+                        onQaInspect={handleQaInspect}
+                      />
+                    </Suspense>
 
                     {/* Subtle CAD Corner L-Bracket Registration Hairlines */}
                     <div className="pointer-events-none absolute inset-2.5 z-10">
@@ -916,7 +1044,7 @@ export function App() {
               <RobotKinematicsPanel
                 lang={lang}
                 mode={robotMode}
-                onModeChange={setRobotMode}
+                onModeChange={handleRobotModeChange}
                 angles={effectiveAngles}
                 onJointChange={handleJointChange}
                 onSelectIkPreset={handleSelectIkPreset}
@@ -931,25 +1059,46 @@ export function App() {
             </div>
           </section>
 
-          {/* SECTION 2: PREDICTIVE MAINTENANCE AI, VIBRATION FFT & OEE LAB */}
-          <PredictiveMaintenanceLab
-            lang={lang}
-            activeFaults={activeFaults}
-            onToggleFault={handleToggleFault}
-            onClearFaults={handleClearFaults}
-            telemetry={telemetry}
-            fft={fft}
-            rul={rul}
-            workOrders={workOrders}
-          />
+          {/* SECTION 2: PROGRAMMABLE 6-AXIS CNC WAYPOINT / G-CODE PATH SEQUENCER */}
+          <Suspense fallback={<ModuleChunkFallback label="G-CODE SEQUENCER" />}>
+            <GCodeSequencerPanel
+              lang={lang}
+              waypoints={gcodeWaypoints}
+              onChangeWaypoints={setGcodeWaypoints}
+              validation={gcodeValidation}
+              isPlaying={gcodePlaying}
+              isActiveMode={robotMode === 'gcode'}
+              playbackSample={gcodeSample}
+              onPlay={handleGcodePlay}
+              onPause={handleGcodePause}
+              onStop={handleGcodeStop}
+              onJumpToStep={handleGcodeJump}
+            />
+          </Suspense>
 
-          {/* SECTION 3: VIETNAM EVN 3-TIER TARIFF & SOLAR MICROGRID OPTIMIZER */}
-          <EnergyCarbonPanel
-            lang={lang}
-            input={energyInput}
-            result={energyResult}
-            onChange={(patch) => setEnergyInput((prev) => ({ ...prev, ...patch }))}
-          />
+          {/* SECTION 3: PREDICTIVE MAINTENANCE AI, VIBRATION FFT, OEE & DOWNTIME ROI LAB */}
+          <Suspense fallback={<ModuleChunkFallback label="PREDICTIVE AI & FFT LAB" />}>
+            <PredictiveMaintenanceLab
+              lang={lang}
+              activeFaults={activeFaults}
+              onToggleFault={handleToggleFault}
+              onClearFaults={handleClearFaults}
+              telemetry={telemetry}
+              fft={fft}
+              rul={rul}
+              workOrders={workOrders}
+            />
+          </Suspense>
+
+          {/* SECTION 4: VIETNAM EVN 3-TIER TARIFF & SOLAR MICROGRID OPTIMIZER */}
+          <Suspense fallback={<ModuleChunkFallback label="EVN SOLAR MICROGRID" />}>
+            <EnergyCarbonPanel
+              lang={lang}
+              input={energyInput}
+              result={energyResult}
+              onChange={(patch) => setEnergyInput((prev) => ({ ...prev, ...patch }))}
+            />
+          </Suspense>
 
           {/* ISO 7200 / DIN 6771 Engineering Drawing Title Block Footer */}
           <footer className="border-t border-[var(--border-strong)] bg-[var(--surface)] px-4 py-5 sm:px-6">
@@ -999,23 +1148,29 @@ export function App() {
       </div>
 
       {/* Printable A4 Shift & Predictive AI Dossier */}
-      <ShiftPrintDossier
-        lang={lang}
-        angles={effectiveAngles}
-        fk={fk}
-        telemetry={telemetry}
-        fft={fft}
-        rul={rul}
-        workOrders={workOrders}
-        energy={energyResult}
-      />
+      <Suspense fallback={null}>
+        <ShiftPrintDossier
+          lang={lang}
+          angles={effectiveAngles}
+          fk={fk}
+          telemetry={telemetry}
+          fft={fft}
+          rul={rul}
+          workOrders={workOrders}
+          energy={energyResult}
+        />
+      </Suspense>
 
-      {/* Enterprise Commissioning Modal with Live MBBank VietQR */}
-      <EnterpriseLicenseModal
-        open={licenseModalOpen}
-        lang={lang}
-        onClose={() => setLicenseModalOpen(false)}
-      />
+      {/* Enterprise Commissioning Modal with Live MBBank VietQR (Lazy-loaded on demand) */}
+      {licenseModalOpen && (
+        <Suspense fallback={null}>
+          <EnterpriseLicenseModal
+            open={licenseModalOpen}
+            lang={lang}
+            onClose={() => setLicenseModalOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

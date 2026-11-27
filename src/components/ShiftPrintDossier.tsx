@@ -124,3 +124,5 @@ export function ShiftPrintDossier({
     </div>
   );
 }
+
+export default ShiftPrintDossier;

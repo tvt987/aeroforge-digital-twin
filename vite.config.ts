@@ -9,9 +9,24 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          three: ['three'],
-          react: ['react', 'react-dom'],
+        manualChunks(id) {
+          if (id.includes('node_modules/three')) {
+            return 'three';
+          }
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'react';
+          }
+          if (
+            (id.includes('/src/engines/') || id.includes('\\src\\engines\\')) &&
+            !id.includes('vietQr')
+          ) {
+            return 'engines';
+          }
+          return undefined;
         },
       },
     },

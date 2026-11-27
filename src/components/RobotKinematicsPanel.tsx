@@ -85,13 +85,20 @@ export function RobotKinematicsPanel({
         </div>
 
         <span
+          data-testid="robot-mode-badge"
           className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase ${
             isWelding
               ? 'border-[var(--cobalt)] bg-[var(--cobalt-soft)] text-[var(--cobalt-bright)]'
-              : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink-secondary)]'
+              : mode === 'gcode'
+                ? 'border-[var(--emerald)] bg-[var(--emerald-soft)] text-[var(--emerald-bright)]'
+                : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink-secondary)]'
           }`}
         >
-          {mode === 'auto' ? STAGE_LABELS[autoStage][lang] : 'MANUAL IK'}
+          {mode === 'auto'
+            ? STAGE_LABELS[autoStage][lang]
+            : mode === 'gcode'
+              ? 'G-CODE CNC'
+              : 'MANUAL IK'}
         </span>
       </div>
 
@@ -99,7 +106,7 @@ export function RobotKinematicsPanel({
       <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
         {/* Mode Switcher */}
         <div
-          className="grid grid-cols-2 gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-inset)] p-1"
+          className="grid grid-cols-3 gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--bg-inset)] p-1"
           role="group"
           aria-label="Robot control mode"
         >
@@ -108,7 +115,7 @@ export function RobotKinematicsPanel({
             data-testid="robot-mode-auto"
             aria-pressed={mode === 'auto'}
             onClick={() => onModeChange('auto')}
-            className={`rounded-[3px] px-2 py-1.5 font-mono-tech text-[11px] font-bold transition-colors cursor-pointer ${
+            className={`rounded-[3px] px-1.5 py-1.5 font-mono-tech text-[10px] font-bold transition-colors cursor-pointer ${
               mode === 'auto'
                 ? 'bg-[var(--cobalt)] text-[var(--on-cobalt)]'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
@@ -121,13 +128,26 @@ export function RobotKinematicsPanel({
             data-testid="robot-mode-manual"
             aria-pressed={mode === 'manual'}
             onClick={() => onModeChange('manual')}
-            className={`rounded-[3px] px-2 py-1.5 font-mono-tech text-[11px] font-bold transition-colors cursor-pointer ${
+            className={`rounded-[3px] px-1.5 py-1.5 font-mono-tech text-[10px] font-bold transition-colors cursor-pointer ${
               mode === 'manual'
                 ? 'bg-[var(--amber)] text-[var(--on-amber)]'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
             }`}
           >
             {t.modeManual}
+          </button>
+          <button
+            type="button"
+            data-testid="robot-mode-gcode"
+            aria-pressed={mode === 'gcode'}
+            onClick={() => onModeChange('gcode')}
+            className={`rounded-[3px] px-1.5 py-1.5 font-mono-tech text-[10px] font-bold transition-colors cursor-pointer ${
+              mode === 'gcode'
+                ? 'bg-[var(--emerald)] text-[var(--on-emerald)]'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--surface)] hover:text-[var(--ink)]'
+            }`}
+          >
+            {t.modeGcode}
           </button>
         </div>
 
@@ -256,7 +276,7 @@ export function RobotKinematicsPanel({
                     step={jm.key === 'gripper' ? 1 : 0.5}
                     value={val}
                     onChange={(e) => {
-                      if (mode === 'auto') onModeChange('manual');
+                      if (mode !== 'manual') onModeChange('manual');
                       onJointChange(jm.key, Number(e.target.value));
                     }}
                     className={`af-slider ${
