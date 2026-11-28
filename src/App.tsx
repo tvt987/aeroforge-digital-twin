@@ -100,6 +100,11 @@ export function App() {
 
   // 6-Axis Robot Control State
   const [robotMode, setRobotMode] = useState<RobotControlMode>('auto');
+  const [liveAutoState, setLiveAutoState] = useState<{
+    angles: JointAnglesDeg;
+    stageId: 'pick-approach' | 'clamp-workpiece' | 'transfer-jig' | 'laser-weld' | 'retract-home';
+    cncCuttingActive: boolean;
+  } | null>(null);
   const [manualAngles, setManualAngles] = useState<JointAnglesDeg>(HOME_JOINT_ANGLES);
   const [activeIkPreset, setActiveIkPreset] = useState<IkPresetId | null>(null);
   const [manualWelding, setManualWelding] = useState<boolean>(false);
@@ -215,13 +220,13 @@ export function App() {
 
   const effectiveAngles =
     robotMode === 'auto'
-      ? autoSample.angles
+      ? (liveAutoState?.angles ?? autoSample.angles)
       : robotMode === 'gcode'
         ? gcodeSample.angles
         : manualAngles;
   const effectiveWelding =
     robotMode === 'auto'
-      ? autoSample.isWelding
+      ? Boolean(liveAutoState?.cncCuttingActive)
       : robotMode === 'gcode'
         ? gcodeSample.isWelding
         : manualWelding;
@@ -303,6 +308,38 @@ export function App() {
       [faultId]: !prev[faultId],
     }));
   }, []);
+
+  const handleSetFault = useCallback((faultId: FaultId, active: boolean) => {
+    setActiveFaults((prev) => ({
+      ...prev,
+      [faultId]: active,
+    }));
+  }, []);
+
+  const handleToggleThermal = useCallback(() => {
+    setThermalMode((prev) => !prev);
+  }, []);
+
+  const handleLiveRobotSync = useCallback(
+    (payload: { angles: JointAnglesDeg; robotPhase: string; cncCuttingActive: boolean }) => {
+      const stageId: 'pick-approach' | 'clamp-workpiece' | 'transfer-jig' | 'laser-weld' | 'retract-home' =
+        payload.robotPhase === 'pick-approach'
+          ? 'pick-approach'
+          : payload.robotPhase === 'pick-clamp' || payload.robotPhase === 'cnc-pick-clamp'
+            ? 'clamp-workpiece'
+            : payload.robotPhase === 'carry-to-cnc' || payload.robotPhase === 'carry-to-outbound'
+              ? 'transfer-jig'
+              : payload.cncCuttingActive
+                ? 'laser-weld'
+                : 'retract-home';
+      setLiveAutoState({
+        angles: payload.angles,
+        stageId,
+        cncCuttingActive: payload.cncCuttingActive,
+      });
+    },
+    [],
+  );
 
   const handleClearFaults = useCallback(() => {
     setActiveFaults({ ...INITIAL_ACTIVE_FAULTS });
@@ -561,7 +598,7 @@ export function App() {
                   AEROFORGE 3D
                 </span>
                 <span className="rounded-[2px] border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--cobalt)]">
-                  v4.0
+                  v5.0
                 </span>
                 <span className="hidden items-center gap-1.5 rounded-[3px] border border-[var(--emerald)]/45 bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--emerald-bright)] sm:inline-flex">
                   <span className="h-1.5 w-1.5 rounded-[1px] bg-[var(--emerald-bright)]" />
@@ -1036,11 +1073,18 @@ export function App() {
                         cameraPreset={cameraPreset}
                         thermalMode={thermalMode}
                         theme={theme}
+                        lang={lang}
+                        robotMode={robotMode}
                         jointAngles={effectiveAngles}
                         isWelding={effectiveWelding}
                         activeFaults={activeFaults}
                         telemetry={telemetry}
                         onQaInspect={handleQaInspect}
+                        onSetFault={handleSetFault}
+                        onClearFaults={handleClearFaults}
+                        onToggleThermal={handleToggleThermal}
+                        onSelectCameraPreset={handleCameraPreset}
+                        onLiveRobotSync={handleLiveRobotSync}
                       />
                     </Suspense>
 
@@ -1051,23 +1095,16 @@ export function App() {
                       <span className="absolute bottom-0 left-0 h-3 w-3 border-b border-l border-[var(--cad-reticle)]" />
                       <span className="absolute bottom-0 right-0 h-3 w-3 border-b border-r border-[var(--cad-reticle)]" />
 
-                      {/* Blueprint Coordinate Overlay Micro-Annotations (clear of 3D gantry banner) */}
-                      <div className="flex items-start justify-between px-2 pt-1 font-mono-tech text-[9px] text-[#cbd5e1]">
-                        <span className="rounded-[2px] bg-[#070f1d]/80 px-1.5 py-0.5 tracking-wider">
-                          BAY-A // 1:100 · WORLD XYZ [MM]
-                        </span>
-                      </div>
-
                       {/* Bottom-Left TCP Coordinate Readout (when Thermal Legend is off) */}
                       {!thermalMode && (
-                        <span className="absolute bottom-1 left-2 hidden rounded-[2px] bg-[#070f1d]/80 px-1.5 py-0.5 font-mono-tech text-[9px] text-[#cbd5e1] sm:inline-block">
+                        <span className="absolute bottom-0 left-1 hidden rounded-[2px] bg-[#070f1d]/80 px-1.5 py-0.5 font-mono-tech text-[9px] text-[#cbd5e1] sm:inline-block">
                           TCP [{fk.endEffectorMm.x.toFixed(0)}, {fk.endEffectorMm.y.toFixed(0)},{' '}
                           {fk.endEffectorMm.z.toFixed(0)}] mm
                         </span>
                       )}
 
                       {/* Bottom-Right Orbit Hint */}
-                      <span className="absolute bottom-1 right-2 hidden rounded-[2px] bg-[#070f1d]/80 px-1.5 py-0.5 font-mono-tech text-[9px] text-[#94a3b8] md:inline-block">
+                      <span className="absolute bottom-0 right-1 hidden rounded-[2px] bg-[#070f1d]/80 px-1.5 py-0.5 font-mono-tech text-[9px] text-[#94a3b8] md:inline-block">
                         {t.dragHint}
                       </span>
                     </div>
@@ -1158,7 +1195,7 @@ export function App() {
                 onSelectIkPreset={handleSelectIkPreset}
                 activeIkPreset={activeIkPreset}
                 fk={fk}
-                autoStage={autoSample.stageId}
+                autoStage={liveAutoState?.stageId ?? autoSample.stageId}
                 isWelding={effectiveWelding}
                 activeFaults={activeFaults}
                 onToggleFault={handleToggleFault}

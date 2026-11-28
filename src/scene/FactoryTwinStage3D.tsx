@@ -1,30 +1,71 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CAMERA_PRESETS } from '../data/factoryCatalog';
-import { ROBOT_GEOMETRY_MM } from '../engines/kinematics';
+import {
+  applyMazePreset,
+  clearFloorObstacles,
+  commandRobotTarget3D,
+  createInitialFactorySimulation,
+  FACTORY_LAYOUT,
+  gridToWorld,
+  injectDefectivePart,
+  parseCellKey,
+  resumeAutoCycle,
+  SMOKE_POOL_SIZE,
+  SPARK_POOL_SIZE,
+  stepFactorySimulation,
+  toggleFloorObstacle,
+  worldToGrid,
+  type AgvAgentState,
+  type CommandIkTarget,
+  type FactorySimulationState,
+  type InspectableMachineId,
+  type InteractiveFloorMode,
+  type RobotLivePhase,
+  type VisionInspectionFrame,
+} from '../engines/factoryLiveSimulation';
 import { temperatureToIronbowHex } from '../engines/factoryTwin';
+import { ROBOT_GEOMETRY_MM } from '../engines/kinematics';
 import type {
   ActiveFaults,
   CameraPresetId,
+  FaultId,
   JointAnglesDeg,
+  Lang,
   OeeTelemetry,
+  RobotControlMode,
   ThemeMode,
 } from '../types/factory';
 import {
   createFactoryFloorTexture,
   createGantryBannerTexture,
+  createHazardCrateTexture,
   createIndustrialBayEnvironment,
+  createSmokeParticleTexture,
 } from './factoryEnvironment';
+import { MachineTelemetryOverlay } from './MachineTelemetryOverlay';
+import { VisionInspectorPip } from './VisionInspectorPip';
 
 interface FactoryTwinStage3DProps {
   cameraPreset: CameraPresetId;
   thermalMode: boolean;
   theme: ThemeMode;
+  lang: Lang;
+  robotMode: RobotControlMode;
   jointAngles: JointAnglesDeg;
   isWelding: boolean;
   activeFaults: ActiveFaults;
   telemetry: OeeTelemetry;
   onQaInspect: (passed: boolean) => void;
+  onSetFault: (faultId: FaultId, active: boolean) => void;
+  onClearFaults: () => void;
+  onToggleThermal: () => void;
+  onSelectCameraPreset: (preset: CameraPresetId) => void;
+  onLiveRobotSync?: (payload: {
+    angles: JointAnglesDeg;
+    robotPhase: RobotLivePhase;
+    cncCuttingActive: boolean;
+  }) => void;
 }
 
 interface ThermalTrackedMat {
@@ -44,69 +85,373 @@ interface ThermalTrackedMat {
     | 'agv';
 }
 
+interface HudSyncSnapshot {
+  visionFrame: VisionInspectionFrame;
+  passedCount: number;
+  rejectedCount: number;
+  scrapBinCount: number;
+  cncSpindleRpm: number;
+  cncCuttingActive: boolean;
+  robotPhase: RobotLivePhase;
+  obstacleCount: number;
+  lastNodesExplored: number;
+  lastReplanMs: number;
+  agvCollisions: number;
+  agvs: [AgvAgentState, AgvAgentState];
+  commandIkTarget: CommandIkTarget | null;
+}
+
 const DEG2RAD = Math.PI / 180;
+
+const MACHINE_FOCUS_VIEWS: Record<
+  InspectableMachineId,
+  { pos: [number, number, number]; look: [number, number, number]; radius: number; labelEn: string; labelVi: string }
+> = {
+  'kr60-robot': {
+    pos: [2.75, 2.55, 3.15],
+    look: [0.0, 1.15, 0.0],
+    radius: 0.95,
+    labelEn: 'KR-60 6-Axis Industrial Robot',
+    labelVi: 'Robot Công Nghiệp 6 Trục KR-60',
+  },
+  'cnc-mill': {
+    pos: [2.5, 3.35, 5.2],
+    look: [0.1, 1.05, 0.15],
+    radius: 1.35,
+    labelEn: '5-Axis CNC Machining Center #2',
+    labelVi: 'Trung Tâm CNC 5 Trục #2',
+  },
+  'vision-gate': {
+    pos: [4.6, 2.25, 4.15],
+    look: [2.65, 1.05, 1.15],
+    radius: 1.05,
+    labelEn: 'AI Optical Vision Gate & Pusher',
+    labelVi: 'Cổng Thị Giác AI & Piston Loại Phôi',
+  },
+  'agv-01': {
+    pos: [2.2, 3.45, 7.6],
+    look: [0.2, 0.45, 3.8],
+    radius: 0.78,
+    labelEn: 'Autonomous Forklift AGV-01',
+    labelVi: 'Xe Nâng Tự Hành AGV-01',
+  },
+  'agv-02': {
+    pos: [-2.2, 3.45, 7.6],
+    look: [-0.2, 0.45, 4.2],
+    radius: 0.78,
+    labelEn: 'Autonomous Forklift AGV-02',
+    labelVi: 'Xe Nâng Tự Hành AGV-02',
+  },
+};
+
+function createWorkpieceMeshPair(
+  rawMat: THREE.MeshStandardMaterial,
+  machinedMat: THREE.MeshStandardMaterial,
+  pocketMat: THREE.MeshStandardMaterial,
+  crackMat: THREE.MeshBasicMaterial,
+) {
+  const root = new THREE.Group();
+
+  // State A: Raw extruded aluminum billet block
+  const rawGroup = new THREE.Group();
+  const rawBlock = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.24), rawMat);
+  rawBlock.position.y = 0.055;
+  rawBlock.castShadow = true;
+  rawGroup.add(rawBlock);
+
+  const rawChamfer = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.2), rawMat);
+  rawChamfer.position.y = 0.118;
+  rawGroup.add(rawChamfer);
+  root.add(rawGroup);
+
+  // State B: Gleaming precision-milled aerospace turbine bracket
+  const machinedGroup = new THREE.Group();
+  const baseFlange = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.052, 0.25), machinedMat);
+  baseFlange.position.y = 0.026;
+  baseFlange.castShadow = true;
+  machinedGroup.add(baseFlange);
+
+  // Sculpted side stiffening ribs
+  const ribL = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.085, 0.23), machinedMat);
+  ribL.position.set(-0.125, 0.068, 0);
+  ribL.castShadow = true;
+  machinedGroup.add(ribL);
+
+  const ribR = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.085, 0.23), machinedMat);
+  ribR.position.set(0.125, 0.068, 0);
+  ribR.castShadow = true;
+  machinedGroup.add(ribR);
+
+  // Dark machined weight-relief pockets
+  const pocketL = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.02, 0.15), pocketMat);
+  pocketL.position.set(-0.065, 0.054, 0);
+  machinedGroup.add(pocketL);
+
+  const pocketR = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.02, 0.15), pocketMat);
+  pocketR.position.set(0.065, 0.054, 0);
+  machinedGroup.add(pocketR);
+
+  // Precision milled central turbine collar boss
+  const hubBoss = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.06, 0.095, 16), machinedMat);
+  hubBoss.position.set(0, 0.068, 0);
+  hubBoss.castShadow = true;
+  machinedGroup.add(hubBoss);
+
+  const hubBore = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.1, 14), pocketMat);
+  hubBore.position.set(0, 0.07, 0);
+  machinedGroup.add(hubBore);
+
+  // Micro-crack visual defect indicator (visible only on defective parts!)
+  const crackMarker = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.03), crackMat);
+  crackMarker.position.set(0.05, 0.115, 0.04);
+  crackMarker.rotation.y = 0.45;
+  crackMarker.visible = false;
+  machinedGroup.add(crackMarker);
+
+  machinedGroup.visible = false;
+  root.add(machinedGroup);
+
+  return { root, rawGroup, machinedGroup, crackMarker };
+}
+
+function buildSafetyPalletMesh(
+  hazardMat: THREE.MeshStandardMaterial,
+  woodMat: THREE.MeshStandardMaterial,
+  steelMat: THREE.MeshStandardMaterial,
+): THREE.Group {
+  const grp = new THREE.Group();
+
+  // Industrial wooden pallet base skids
+  const palletDeck = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.045, 0.46), woodMat);
+  palletDeck.position.y = 0.06;
+  palletDeck.castShadow = true;
+  palletDeck.receiveShadow = true;
+  grp.add(palletDeck);
+
+  for (const sz of [-0.18, 0, 0.18]) {
+    const skid = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.04, 0.055), woodMat);
+    skid.position.set(0, 0.02, sz);
+    grp.add(skid);
+  }
+
+  // Yellow/Black OSHA hazard-striped industrial safety crate
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.42), hazardMat);
+  crate.position.y = 0.265;
+  crate.castShadow = true;
+  crate.receiveShadow = true;
+  grp.add(crate);
+
+  // Dark steel reinforced corner straps & top bevel lid
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.032, 0.44), steelMat);
+  lid.position.y = 0.455;
+  lid.castShadow = true;
+  grp.add(lid);
+
+  return grp;
+}
 
 export function FactoryTwinStage3D({
   cameraPreset,
   thermalMode,
   theme,
+  lang,
+  robotMode,
   jointAngles,
   isWelding,
   activeFaults,
   telemetry,
   onQaInspect,
+  onSetFault,
+  onClearFaults,
+  onToggleThermal,
+  onSelectCameraPreset,
+  onLiveRobotSync,
 }: FactoryTwinStage3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
-  // Live reactive refs read inside requestAnimationFrame without re-creating the WebGL context
+  // 3-Mode Direct Interactive Floor State
+  const [floorMode, setFloorMode] = useState<InteractiveFloorMode>('inspect');
+  const [selectedMachine, setSelectedMachine] = useState<InspectableMachineId | null>(null);
+  const [hoveredMachine, setHoveredMachine] = useState<InspectableMachineId | null>(null);
+
+  // Pure deterministic live factory simulation ref (60fps zero-alloc updates)
+  const simRef = useRef<FactorySimulationState | null>(null);
+  if (!simRef.current) {
+    simRef.current = createInitialFactorySimulation();
+  }
+
+  // React HUD snapshot updated smoothly at ~8 Hz or immediately on user click actions
+  const [hud, setHud] = useState<HudSyncSnapshot>(() => {
+    const s = simRef.current!;
+    return {
+      visionFrame: s.latestVisionFrame,
+      passedCount: s.passedCount,
+      rejectedCount: s.rejectedCount,
+      scrapBinCount: s.scrapBinCount,
+      cncSpindleRpm: s.cncSpindleRpm,
+      cncCuttingActive: s.cncCuttingActive,
+      robotPhase: s.robotPhase,
+      obstacleCount: s.obstacles.size,
+      lastNodesExplored: s.lastNodesExplored,
+      lastReplanMs: s.lastReplanMs,
+      agvCollisions: s.agvCollisions,
+      agvs: [{ ...s.agvs[0] }, { ...s.agvs[1] }],
+      commandIkTarget: s.commandIkTarget,
+    };
+  });
+
+  const syncHudNow = useCallback(() => {
+    const s = simRef.current;
+    if (!s) return;
+    setHud({
+      visionFrame: { ...s.latestVisionFrame },
+      passedCount: s.passedCount,
+      rejectedCount: s.rejectedCount,
+      scrapBinCount: s.scrapBinCount,
+      cncSpindleRpm: s.cncSpindleRpm,
+      cncCuttingActive: s.cncCuttingActive,
+      robotPhase: s.robotPhase,
+      obstacleCount: s.obstacles.size,
+      lastNodesExplored: s.lastNodesExplored,
+      lastReplanMs: s.lastReplanMs,
+      agvCollisions: s.agvCollisions,
+      agvs: [{ ...s.agvs[0] }, { ...s.agvs[1] }],
+      commandIkTarget: s.commandIkTarget ? { ...s.commandIkTarget } : null,
+    });
+  }, []);
+
+  // Reactive refs read inside requestAnimationFrame without recreating WebGL context
   const stateRef = useRef({
     thermalMode,
     theme,
+    lang,
+    robotMode,
     jointAngles,
     isWelding,
     activeFaults,
     telemetry,
+    floorMode,
+    selectedMachine,
     onQaInspect,
+    onLiveRobotSync,
   });
 
   stateRef.current = {
     thermalMode,
     theme,
+    lang,
+    robotMode,
     jointAngles,
     isWelding,
     activeFaults,
     telemetry,
+    floorMode,
+    selectedMachine,
     onQaInspect,
+    onLiveRobotSync,
   };
+
+  // Dirty flags for instant 3D obstacle & A* path tube regeneration
+  const obstaclesDirtyRef = useRef(true);
+  const pathsDirtyRef = useRef(true);
 
   // Camera target & spherical orbit refs
   const camControlRef = useRef({
-    targetPos: new THREE.Vector3(5.4, 4.4, 6.9),
-    targetLook: new THREE.Vector3(0.05, 1.3, 0.55),
-    currentLook: new THREE.Vector3(0.05, 1.3, 0.55),
+    targetPos: new THREE.Vector3(4.4, 5.9, 11.2),
+    targetLook: new THREE.Vector3(0.1, 1.05, 1.15),
+    currentLook: new THREE.Vector3(0.1, 1.05, 1.15),
     isUserOrbiting: false,
     spherical: new THREE.Spherical(),
-    presetDirty: true,
   });
 
   useEffect(() => {
     const spec = CAMERA_PRESETS.find((c) => c.id === cameraPreset) ?? CAMERA_PRESETS[0];
-    camControlRef.current.targetPos.set(
-      spec.position[0],
-      spec.position[1],
-      spec.position[2],
-    );
-    camControlRef.current.targetLook.set(
-      spec.target[0],
-      spec.target[1],
-      spec.target[2],
-    );
+    camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
+    camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
     camControlRef.current.isUserOrbiting = false;
-    camControlRef.current.presetDirty = true;
   }, [cameraPreset]);
 
-  // Floor texture regeneration ref
+  // Smooth camera glide when clicking a machine in 3D or switching floor modes
+  const focusCameraOnMachine = useCallback((id: InspectableMachineId) => {
+    const view = MACHINE_FOCUS_VIEWS[id];
+    camControlRef.current.targetPos.set(view.pos[0], view.pos[1], view.pos[2]);
+    camControlRef.current.targetLook.set(view.look[0], view.look[1], view.look[2]);
+    camControlRef.current.isUserOrbiting = false;
+  }, []);
+
+  const handleModeSwitch = useCallback((nextMode: InteractiveFloorMode) => {
+    setFloorMode(nextMode);
+    if (nextMode === 'obstacle') {
+      setSelectedMachine(null);
+      // High wide view so ALL 17 maze obstacles + FULL Cyan & Lime S-curve A* highways are visible!
+      camControlRef.current.targetPos.set(0.1, 9.0, 10.6);
+      camControlRef.current.targetLook.set(0.0, 0.2, 3.8);
+      camControlRef.current.isUserOrbiting = false;
+    } else if (nextMode === 'command-ik') {
+      setSelectedMachine(null);
+      camControlRef.current.targetPos.set(3.2, 3.7, 5.1);
+      camControlRef.current.targetLook.set(0.0, 0.92, 0.12);
+      camControlRef.current.isUserOrbiting = false;
+    } else {
+      const spec = CAMERA_PRESETS.find((c) => c.id === 'overview') ?? CAMERA_PRESETS[0];
+      camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
+      camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
+      camControlRef.current.isUserOrbiting = false;
+    }
+  }, []);
+
+  const handleInjectDefect = useCallback(() => {
+    const s = simRef.current;
+    if (!s) return;
+    injectDefectivePart(s);
+    syncHudNow();
+  }, [syncHudNow]);
+
+  const handleDropMazePreset = useCallback(() => {
+    const s = simRef.current;
+    if (!s) return;
+    applyMazePreset(s);
+    obstaclesDirtyRef.current = true;
+    pathsDirtyRef.current = true;
+    syncHudNow();
+  }, [syncHudNow]);
+
+  const handleClearObstacles = useCallback(() => {
+    const s = simRef.current;
+    if (!s) return;
+    clearFloorObstacles(s);
+    obstaclesDirtyRef.current = true;
+    pathsDirtyRef.current = true;
+    syncHudNow();
+  }, [syncHudNow]);
+
+  const handleResumeAutoCycle = useCallback(() => {
+    const s = simRef.current;
+    if (!s) return;
+    resumeAutoCycle(s);
+    syncHudNow();
+  }, [syncHudNow]);
+
+  const handleInjectBearingOverheat = useCallback(() => {
+    onSetFault('spindle-overheat', true);
+    onSetFault('bearing-crack', true);
+  }, [onSetFault]);
+
+  const handleExecuteAiRecovery = useCallback(() => {
+    onClearFaults();
+  }, [onClearFaults]);
+
+  const handleResetOverview = useCallback(() => {
+    setSelectedMachine(null);
+    onSelectCameraPreset('overview');
+    const spec = CAMERA_PRESETS.find((c) => c.id === 'overview') ?? CAMERA_PRESETS[0];
+    camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
+    camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
+    camControlRef.current.isUserOrbiting = false;
+  }, [onSelectCameraPreset]);
+
+  // Floor texture & scene background regeneration on theme/thermal switch
   const floorMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const floorTexRef = useRef<THREE.CanvasTexture | null>(null);
@@ -120,17 +465,13 @@ export function FactoryTwinStage3D({
     }
     floorTexRef.current = nextTex;
     floorMatRef.current.map = nextTex;
-    floorMatRef.current.roughness = thermalMode ? 0.88 : isLight ? 0.44 : 0.42;
-    floorMatRef.current.metalness = thermalMode ? 0.05 : isLight ? 0.22 : 0.24;
+    floorMatRef.current.roughness = thermalMode ? 0.88 : isLight ? 0.42 : 0.4;
+    floorMatRef.current.metalness = thermalMode ? 0.05 : isLight ? 0.24 : 0.26;
     floorMatRef.current.needsUpdate = true;
 
-    const bgHex = thermalMode
-      ? 0x050312
-      : isLight
-        ? 0x0b1526
-        : 0x060a11;
+    const bgHex = thermalMode ? 0x050312 : isLight ? 0x0a1526 : 0x060a11;
     sceneRef.current.background = new THREE.Color(bgHex);
-    sceneRef.current.fog = new THREE.FogExp2(bgHex, thermalMode ? 0.022 : 0.017);
+    sceneRef.current.fog = new THREE.FogExp2(bgHex, thermalMode ? 0.02 : 0.014);
   }, [theme, thermalMode]);
 
   useEffect(() => {
@@ -143,6 +484,7 @@ export function FactoryTwinStage3D({
         antialias: true,
         powerPreference: 'high-performance',
         alpha: false,
+        preserveDrawingBuffer: true,
       });
     } catch {
       setWebglFailed(true);
@@ -152,7 +494,7 @@ export function FactoryTwinStage3D({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth || 960, container.clientHeight || 560);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.34;
+    renderer.toneMappingExposure = 1.32;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
@@ -163,10 +505,10 @@ export function FactoryTwinStage3D({
     const initBg = stateRef.current.thermalMode
       ? 0x050312
       : initLight
-        ? 0x0b1526
+        ? 0x0a1526
         : 0x060a11;
     scene.background = new THREE.Color(initBg);
-    scene.fog = new THREE.FogExp2(initBg, 0.017);
+    scene.fog = new THREE.FogExp2(initBg, 0.014);
 
     const envMap = createIndustrialBayEnvironment(renderer);
     scene.environment = envMap;
@@ -180,17 +522,19 @@ export function FactoryTwinStage3D({
     camera.position.copy(camControlRef.current.targetPos);
     camera.lookAt(camControlRef.current.targetLook);
 
-    // Industrial High-Bay Lighting Rig (Omniverse Studio Grade)
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.25);
+    // =========================================================================
+    // 1. OMNIVERSE HIGH-BAY STUDIO LIGHTING RIG
+    // =========================================================================
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.3);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.35);
-    keyLight.position.set(6.5, 11.5, 7.5);
+    keyLight.position.set(6.5, 12.5, 7.8);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 28;
-    const d = 8.5;
+    keyLight.shadow.camera.far = 30;
+    const d = 9.0;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -198,15 +542,26 @@ export function FactoryTwinStage3D({
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const rimCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.2);
-    rimCyanLight.position.set(-8, 6.0, -5);
+    const rimCyanLight = new THREE.DirectionalLight(0x38bdf8, 1.25);
+    rimCyanLight.position.set(-8.5, 6.5, -5.5);
     scene.add(rimCyanLight);
 
-    const heroCellSpot = new THREE.PointLight(0xfff1d6, 3.2, 10.5, 1.35);
-    heroCellSpot.position.set(1.2, 3.6, 1.4);
+    const heroCellSpot = new THREE.PointLight(0xfff1d6, 2.8, 11.0, 1.3);
+    heroCellSpot.position.set(0.8, 3.8, 1.2);
     scene.add(heroCellSpot);
 
-    // Thermal material tracker
+    // Flickering warm orange-gold CNC cutting spark arc-flash light!
+    const cncSparkLight = new THREE.PointLight(0xff9b26, 0, 5.8, 1.4);
+    cncSparkLight.position.set(
+      FACTORY_LAYOUT.cncChuckPos.x + 0.12,
+      FACTORY_LAYOUT.cncChuckPos.y + 0.22,
+      FACTORY_LAYOUT.cncChuckPos.z + 0.14,
+    );
+    scene.add(cncSparkLight);
+
+    // =========================================================================
+    // 2. INDUSTRIAL PBR MATERIAL REGISTRY + FLIR THERMAL TRACKER
+    // =========================================================================
     const trackedMaterials: ThermalTrackedMat[] = [];
     const registerMat = (
       params: THREE.MeshStandardMaterialParameters,
@@ -225,38 +580,45 @@ export function FactoryTwinStage3D({
       return mat;
     };
 
-    // Shared industrial PBR materials
     const darkSteelMat = registerMat(
-      { color: 0x283548, metalness: 0.68, roughness: 0.34 },
+      { color: 0x243144, metalness: 0.72, roughness: 0.32 },
       'cold',
     );
     const gunmetalMat = registerMat(
-      { color: 0x3b4a62, metalness: 0.74, roughness: 0.28 },
+      { color: 0x3b4c66, metalness: 0.76, roughness: 0.26 },
+      'cold',
+    );
+    const cncCabinetMat = registerMat(
+      { color: 0x2e3d54, metalness: 0.68, roughness: 0.28 },
       'cold',
     );
     const brushedAlumMat = registerMat(
-      { color: 0xc2d1e5, metalness: 0.82, roughness: 0.22 },
+      { color: 0xc8d7ea, metalness: 0.85, roughness: 0.2 },
       'conveyor',
     );
     const safetyAmberMat = registerMat(
       {
-        color: 0xff8a00,
-        emissive: 0x3a1800,
-        emissiveIntensity: 0.28,
-        metalness: 0.32,
+        color: 0xff8c00,
+        emissive: 0x381600,
+        emissiveIntensity: 0.26,
+        metalness: 0.34,
         roughness: 0.24,
       },
       'warm-servo',
     );
     const robotServoMat = registerMat(
-      { color: 0x1e293b, metalness: 0.64, roughness: 0.3 },
+      { color: 0x1b2537, metalness: 0.66, roughness: 0.28 },
       'warm-servo',
+    );
+    const cableHoseMat = registerMat(
+      { color: 0x111827, metalness: 0.2, roughness: 0.68 },
+      'cold',
     );
     const bearingCollarMat = registerMat(
       {
         color: 0x38bdf8,
         emissive: 0x06b6d4,
-        emissiveIntensity: 0.75,
+        emissiveIntensity: 0.78,
         metalness: 0.45,
         roughness: 0.2,
       },
@@ -267,8 +629,8 @@ export function FactoryTwinStage3D({
         color: 0x94a3b8,
         emissive: 0x082f49,
         emissiveIntensity: 0.35,
-        metalness: 0.84,
-        roughness: 0.2,
+        metalness: 0.86,
+        roughness: 0.18,
       },
       'spindle-core',
     );
@@ -283,21 +645,39 @@ export function FactoryTwinStage3D({
       'weld-tip',
     );
     const agvBodyMat = registerMat(
-      { color: 0xf59e0b, metalness: 0.36, roughness: 0.28 },
+      { color: 0xf59e0b, metalness: 0.38, roughness: 0.26 },
       'agv',
     );
     const agvChassisMat = registerMat(
-      { color: 0x1e293b, metalness: 0.58, roughness: 0.4 },
+      { color: 0x1e293b, metalness: 0.6, roughness: 0.38 },
       'agv',
     );
+    const pusherRedMat = registerMat(
+      { color: 0xdc2626, emissive: 0x450a0a, emissiveIntensity: 0.25, metalness: 0.42, roughness: 0.28 },
+      'conveyor',
+    );
 
-    // 1. INDUSTRIAL FACTORY EPOXY FLOOR
+    const hazardTex = createHazardCrateTexture();
+    const hazardCrateMat = new THREE.MeshStandardMaterial({
+      map: hazardTex,
+      roughness: 0.45,
+      metalness: 0.18,
+    });
+    const palletWoodMat = new THREE.MeshStandardMaterial({
+      color: 0x8b6239,
+      roughness: 0.85,
+      metalness: 0.04,
+    });
+
+    // =========================================================================
+    // 3. FACTORY FLOOR & OVERHEAD TRUSS + VOLUMETRIC SPOTLIGHT CONES
+    // =========================================================================
     const floorTex = createFactoryFloorTexture(initLight, stateRef.current.thermalMode);
     floorTexRef.current = floorTex;
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
-      roughness: initLight ? 0.44 : 0.42,
-      metalness: initLight ? 0.22 : 0.24,
+      roughness: initLight ? 0.42 : 0.4,
+      metalness: initLight ? 0.24 : 0.26,
     });
     floorMatRef.current = floorMat;
     const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(18, 14), floorMat);
@@ -305,17 +685,15 @@ export function FactoryTwinStage3D({
     floorMesh.receiveShadow = true;
     scene.add(floorMesh);
 
-    // 2. OPEN-FRONT STRUCTURAL STEEL GANTRY PORTAL & OVERHEAD SCADA BANNER
-    // Rear & left portal columns frame the factory bay without obstructing the hero foreground!
     const gantryGroup = new THREE.Group();
     const colPositions: Array<[number, number]> = [
-      [-5.8, -3.9],
-      [5.8, -3.9],
-      [-5.8, 0.8],
+      [-6.1, -3.9],
+      [6.1, -3.9],
+      [-6.1, 0.8],
     ];
     for (const [cx, cz] of colPositions) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.9, 0.28), darkSteelMat);
-      col.position.set(cx, 2.45, cz);
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.95, 0.28), darkSteelMat);
+      col.position.set(cx, 2.475, cz);
       col.castShadow = true;
       col.receiveShadow = true;
       gantryGroup.add(col);
@@ -325,59 +703,150 @@ export function FactoryTwinStage3D({
       gantryGroup.add(foot);
     }
 
-    // Rear longitudinal high-bay header beam + left cantilever gantry rail
-    const railBack = new THREE.Mesh(new THREE.BoxGeometry(12.0, 0.28, 0.26), darkSteelMat);
-    railBack.position.set(0, 4.78, -3.9);
-    gantryGroup.add(railBack);
+    // Rear longitudinal header truss (twin chord + diagonal lattice struts)
+    const railBackTop = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.16, 0.24), darkSteelMat);
+    railBackTop.position.set(0, 4.92, -3.9);
+    gantryGroup.add(railBackTop);
 
-    const railLeft = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 5.2), darkSteelMat);
-    railLeft.position.set(-5.8, 4.78, -1.5);
+    const railBackBot = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.14, 0.22), darkSteelMat);
+    railBackBot.position.set(0, 4.46, -3.9);
+    gantryGroup.add(railBackBot);
+
+    for (let tx = -5.4; tx <= 5.4; tx += 1.2) {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.52, 0.06), gunmetalMat);
+      brace.position.set(tx, 4.69, -3.9);
+      brace.rotation.z = tx % 2.4 === 0 ? 0.42 : -0.42;
+      gantryGroup.add(brace);
+    }
+
+    const railLeft = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.26, 5.2), darkSteelMat);
+    railLeft.position.set(-6.1, 4.82, -1.5);
     gantryGroup.add(railLeft);
 
-    // Overhead yellow bridge crane beam set cleanly in the upper rear bay
-    const craneBeam = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.26, 0.28), safetyAmberMat);
+    // Overhead yellow bridge crane beam
+    const craneBeam = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.24, 0.28), safetyAmberMat);
     craneBeam.position.set(0, 4.56, -2.55);
     gantryGroup.add(craneBeam);
 
-    // Overhead high-bay glowing LED light strips (recessed high cleanly above banner)
+    // Overhead High-Bay LED Luminaire Fixtures + Volumetric Spotlight Cones
     const ledMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-    for (const lx of [-2.8, 2.8]) {
-      const ledBar = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.06, 0.22), ledMat);
-      ledBar.position.set(lx, 4.72, -3.3);
-      gantryGroup.add(ledBar);
+    const volumetricMats: THREE.MeshBasicMaterial[] = [];
+    const spotPositions: Array<[number, number, number]> = [
+      [-1.35, 4.5, -1.0], // CNC Machining Bay
+      [0.15, 4.5, 0.25], // KR-60 Robot Cell
+      [2.3, 4.5, 1.38], // AI Vision QA Gate
+    ];
+
+    for (const [sx, sy, sz] of spotPositions) {
+      const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 0.18, 12), darkSteelMat);
+      housing.position.set(sx, sy, sz);
+      gantryGroup.add(housing);
+
+      const emitter = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.04, 12), ledMat);
+      emitter.position.set(sx, sy - 0.1, sz);
+      gantryGroup.add(emitter);
+
+      // Subtle additive volumetric light cone
+      const volMat = new THREE.MeshBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.042,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      volumetricMats.push(volMat);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(1.75, 4.1, 20, 1, true), volMat);
+      cone.position.set(sx, sy - 2.18, sz);
+      gantryGroup.add(cone);
     }
 
-    // Overhead SCADA LED Telemetry Banner centered cleanly on back gantry
+    // Overhead SCADA LED Banner
     const bannerTex = createGantryBannerTexture();
     const bannerMat = new THREE.MeshBasicMaterial({ map: bannerTex });
-    const bannerBoard = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 0.88), bannerMat);
-    bannerBoard.position.set(0.2, 3.82, -3.72);
+    const bannerBoard = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 0.9), bannerMat);
+    bannerBoard.position.set(0.2, 3.74, -3.72);
     gantryGroup.add(bannerBoard);
 
-    // Safety Light-Curtain Bollards around the Robot Cell
+    // Safety Light-Curtain Bollards + Animated Translucent Laser Planes around Robot Cell
     const bollardPosts: Array<[number, number]> = [
-      [-1.55, -1.65],
-      [1.85, -1.65],
-      [-1.55, 0.95],
-      [1.85, 0.95],
+      [-1.15, -0.75],
+      [1.75, -0.75],
+      [1.75, 0.78],
+      [-1.15, 0.78],
     ];
     for (const [bx, bz] of bollardPosts) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.95, 12), safetyAmberMat);
-      post.position.set(bx, 0.475, bz);
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.052, 0.92, 12),
+        safetyAmberMat,
+      );
+      post.position.set(bx, 0.46, bz);
       post.castShadow = true;
       gantryGroup.add(post);
 
       const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.05, 0.05, 0.09, 12),
+        new THREE.CylinderGeometry(0.048, 0.048, 0.08, 12),
         new THREE.MeshBasicMaterial({ color: 0x22d3ee }),
       );
-      cap.position.set(bx, 0.99, bz);
+      cap.position.set(bx, 0.96, bz);
       gantryGroup.add(cap);
     }
+
+    const curtainPlaneMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.075,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const rightCurtain = new THREE.Mesh(new THREE.PlaneGeometry(1.52, 0.72), curtainPlaneMat);
+    rightCurtain.rotation.y = Math.PI / 2;
+    rightCurtain.position.set(1.75, 0.48, 0.015);
+    gantryGroup.add(rightCurtain);
     scene.add(gantryGroup);
 
-    // 3. ARTICULATED 6-AXIS INDUSTRIAL CNC ROBOTIC ARM (AEROFORGE KR-60)
-    // Exact millimeter-to-meter scaling aligned 1:1 with src/engines/kinematics.ts
+    // =========================================================================
+    // 4. CLICKABLE RAYCAST REGISTRY HELPER
+    // =========================================================================
+    const pickableTargets: THREE.Object3D[] = [];
+    const registerPickable = (rootObj: THREE.Object3D, machineId: InspectableMachineId) => {
+      rootObj.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.userData.machineId = machineId;
+        }
+      });
+      pickableTargets.push(rootObj);
+    };
+
+    // Glowing floor hover & selected highlight rings
+    const hoverRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+    });
+    const hoverRing = new THREE.Mesh(new THREE.RingGeometry(0.88, 1.0, 48), hoverRingMat);
+    hoverRing.rotation.x = -Math.PI / 2;
+    hoverRing.position.y = 0.025;
+    hoverRing.visible = false;
+    scene.add(hoverRing);
+
+    const selectedRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const selectedRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.06, 48), selectedRingMat);
+    selectedRing.rotation.x = -Math.PI / 2;
+    selectedRing.position.y = 0.028;
+    selectedRing.visible = false;
+    scene.add(selectedRing);
+
+    // =========================================================================
+    // 5. ARTICULATED 6-AXIS INDUSTRIAL CNC ROBOTIC ARM (AEROFORGE KR-60)
+    // =========================================================================
     const d1 = ROBOT_GEOMETRY_MM.baseHeightD1 / 1000;
     const a1 = ROBOT_GEOMETRY_MM.shoulderOffsetA1 / 1000;
     const l2 = ROBOT_GEOMETRY_MM.upperArmL2 / 1000;
@@ -385,18 +854,28 @@ export function FactoryTwinStage3D({
     const l4 = ROBOT_GEOMETRY_MM.wristToolL4 / 1000;
 
     const robotRoot = new THREE.Group();
-    robotRoot.scale.setScalar(1.22);
+    robotRoot.scale.setScalar(FACTORY_LAYOUT.robotScale);
     scene.add(robotRoot);
 
-    // Pedestal base bolted to factory floor
     const basePlate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.46, 0.52, 0.14, 8),
+      new THREE.CylinderGeometry(0.46, 0.54, 0.14, 8),
       darkSteelMat,
     );
     basePlate.position.y = 0.07;
     basePlate.castShadow = true;
     basePlate.receiveShadow = true;
     robotRoot.add(basePlate);
+
+    // Anchor bolt studs around base ring
+    for (let b = 0; b < 8; b += 1) {
+      const ang = (b / 8) * Math.PI * 2;
+      const bolt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.02, 0.04, 6),
+        brushedAlumMat,
+      );
+      bolt.position.set(Math.cos(ang) * 0.44, 0.15, Math.sin(ang) * 0.44);
+      robotRoot.add(bolt);
+    }
 
     const pedestalCol = new THREE.Mesh(
       new THREE.CylinderGeometry(0.32, 0.38, 0.24, 18),
@@ -406,22 +885,20 @@ export function FactoryTwinStage3D({
     pedestalCol.castShadow = true;
     robotRoot.add(pedestalCol);
 
-    // Subtle glowing floor workspace reach ring
-    const reachRingGeo = new THREE.RingGeometry(1.18, 1.24, 64);
-    const reachRingMat = new THREE.MeshBasicMaterial({
-      color: 0x06b6d4,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-    });
-    const reachRing = new THREE.Mesh(reachRingGeo, reachRingMat);
+    const reachRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.18, 1.24, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+      }),
+    );
     reachRing.rotation.x = -Math.PI / 2;
-    reachRing.position.y = 0.012;
+    reachRing.position.y = 0.014;
     robotRoot.add(reachRing);
 
-    // J1 Waist Turret Group (rotates around Y)
     const j1Group = new THREE.Group();
-    j1Group.position.set(0, 0, 0);
     robotRoot.add(j1Group);
 
     const turretBody = new THREE.Mesh(
@@ -432,9 +909,8 @@ export function FactoryTwinStage3D({
     turretBody.castShadow = true;
     j1Group.add(turretBody);
 
-    // Shoulder offset yoke bridging pedestal to (a1, d1, 0)
     const shoulderYoke = new THREE.Mesh(
-      new THREE.BoxGeometry(0.34, 0.24, 0.36),
+      new THREE.BoxGeometry(0.36, 0.25, 0.38),
       safetyAmberMat,
     );
     shoulderYoke.position.set(a1 * 0.5, d1 - 0.02, 0);
@@ -442,7 +918,7 @@ export function FactoryTwinStage3D({
     j1Group.add(shoulderYoke);
 
     const j2MotorDrum = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.145, 0.145, 0.46, 20),
+      new THREE.CylinderGeometry(0.15, 0.15, 0.48, 20),
       robotServoMat,
     );
     j2MotorDrum.rotation.x = Math.PI / 2;
@@ -451,52 +927,52 @@ export function FactoryTwinStage3D({
     j1Group.add(j2MotorDrum);
 
     const j2BearingRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.152, 0.022, 12, 24),
+      new THREE.TorusGeometry(0.155, 0.022, 12, 24),
       bearingCollarMat,
     );
-    j2BearingRing.position.set(a1, d1, 0.22);
+    j2BearingRing.position.set(a1, d1, 0.23);
     j1Group.add(j2BearingRing);
 
-    // J2 Shoulder Pivot Group (located at (a1, d1, 0), rotates around Z by -j2)
     const j2Group = new THREE.Group();
     j2Group.position.set(a1, d1, 0);
     j1Group.add(j2Group);
 
-    // Sculpted dual-ribbed upper arm boom (0 -> L2 along +Y)
-    const boomLeft = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, l2, 0.08),
-      safetyAmberMat,
-    );
+    const boomLeft = new THREE.Mesh(new THREE.BoxGeometry(0.18, l2, 0.08), safetyAmberMat);
     boomLeft.position.set(0, l2 * 0.5, 0.11);
     boomLeft.castShadow = true;
     j2Group.add(boomLeft);
 
-    const boomRight = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, l2, 0.08),
-      safetyAmberMat,
-    );
+    const boomRight = new THREE.Mesh(new THREE.BoxGeometry(0.18, l2, 0.08), safetyAmberMat);
     boomRight.position.set(0, l2 * 0.5, -0.11);
     boomRight.castShadow = true;
     j2Group.add(boomRight);
 
-    const boomWeb = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, l2 * 0.85, 0.16),
-      gunmetalMat,
-    );
+    const boomWeb = new THREE.Mesh(new THREE.BoxGeometry(0.12, l2 * 0.86, 0.16), gunmetalMat);
     boomWeb.position.set(-0.02, l2 * 0.48, 0);
     j2Group.add(boomWeb);
 
-    // Hydraulic counterbalance piston behind upper arm
+    // Articulated corrugated industrial dress-pack cable hose draping along upper boom
+    const boomHoseCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.14, 0.06, 0.14),
+      new THREE.Vector3(-0.22, l2 * 0.35, 0.18),
+      new THREE.Vector3(-0.2, l2 * 0.72, 0.16),
+      new THREE.Vector3(-0.1, l2 * 0.96, 0.12),
+    ]);
+    const boomHose = new THREE.Mesh(
+      new THREE.TubeGeometry(boomHoseCurve, 18, 0.026, 8, false),
+      cableHoseMat,
+    );
+    j2Group.add(boomHose);
+
     const pistonRod = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.038, 0.044, l2 * 0.65, 14),
+      new THREE.CylinderGeometry(0.036, 0.044, l2 * 0.64, 14),
       brushedAlumMat,
     );
     pistonRod.position.set(-0.15, l2 * 0.36, 0);
     j2Group.add(pistonRod);
 
-    // J3 Elbow Joint Drum + Bearing Telemetry Ring
     const j3MotorDrum = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.125, 0.125, 0.38, 20),
+      new THREE.CylinderGeometry(0.13, 0.13, 0.4, 20),
       robotServoMat,
     );
     j3MotorDrum.rotation.x = Math.PI / 2;
@@ -505,20 +981,18 @@ export function FactoryTwinStage3D({
     j2Group.add(j3MotorDrum);
 
     const j3BearingRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.132, 0.02, 12, 24),
+      new THREE.TorusGeometry(0.136, 0.02, 12, 24),
       bearingCollarMat,
     );
-    j3BearingRing.position.set(0, l2, 0.19);
+    j3BearingRing.position.set(0, l2, 0.2);
     j2Group.add(j3BearingRing);
 
-    // J3 Elbow Pivot Group (located at (0, L2, 0), rotates around Z by -(PI/2 + j3))
     const j3Group = new THREE.Group();
     j3Group.position.set(0, l2, 0);
     j2Group.add(j3Group);
 
-    // Rear gearbox counterweight + tapered forearm shaft (0 -> L3 along +Y)
     const forearmRear = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.28, 0.22),
+      new THREE.BoxGeometry(0.25, 0.28, 0.24),
       robotServoMat,
     );
     forearmRear.position.set(0, -0.04, 0);
@@ -526,66 +1000,68 @@ export function FactoryTwinStage3D({
     j3Group.add(forearmRear);
 
     const forearmTube = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.078, 0.112, l3, 18),
+      new THREE.CylinderGeometry(0.078, 0.115, l3, 18),
       safetyAmberMat,
     );
     forearmTube.position.set(0, l3 * 0.5, 0);
     forearmTube.castShadow = true;
     j3Group.add(forearmTube);
 
-    const dressPackConduit = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.024, 0.024, l3 * 0.88, 10),
-      darkSteelMat,
+    // Forearm curved dress-pack conduit hose
+    const forearmHoseCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.13, 0.04, 0.06),
+      new THREE.Vector3(-0.18, l3 * 0.42, 0.1),
+      new THREE.Vector3(-0.12, l3 * 0.85, 0.06),
+    ]);
+    const forearmHose = new THREE.Mesh(
+      new THREE.TubeGeometry(forearmHoseCurve, 14, 0.022, 8, false),
+      cableHoseMat,
     );
-    dressPackConduit.position.set(-0.11, l3 * 0.48, 0);
-    j3Group.add(dressPackConduit);
+    j3Group.add(forearmHose);
 
-    // J4 Wrist Pitch Pivot Group (located at (0, L3, 0), rotates around Z by -j4)
     const j4Group = new THREE.Group();
     j4Group.position.set(0, l3, 0);
     j3Group.add(j4Group);
 
     const wristDrum = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.082, 0.082, 0.22, 16),
+      new THREE.CylinderGeometry(0.084, 0.084, 0.22, 16),
       robotServoMat,
     );
     wristDrum.rotation.x = Math.PI / 2;
     j4Group.add(wristDrum);
 
     const wristNeck = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.064, 0.074, l4 * 0.52, 16),
+      new THREE.CylinderGeometry(0.064, 0.076, l4 * 0.52, 16),
       gunmetalMat,
     );
     wristNeck.position.y = l4 * 0.26;
     j4Group.add(wristNeck);
 
-    // J5 Wrist Roll Flange Group (rotates around local Y axis)
     const j5Group = new THREE.Group();
     j5Group.position.set(0, l4 * 0.52, 0);
     j4Group.add(j5Group);
 
     const flangePlate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.088, 0.074, 0.045, 20),
+      new THREE.CylinderGeometry(0.09, 0.076, 0.045, 20),
       brushedAlumMat,
     );
     j5Group.add(flangePlate);
 
-    // Dual Pneumatic Gripper Fingers (animate open/closed with gripper %)
+    // Articulated Pneumatic 2-Jaw Parallel Gripper Fingers
     const fingerLeft = new THREE.Mesh(
-      new THREE.BoxGeometry(0.024, 0.11, 0.032),
+      new THREE.BoxGeometry(0.026, 0.13, 0.042),
       brushedAlumMat,
     );
-    fingerLeft.position.set(-0.045, 0.07, 0);
+    fingerLeft.position.set(-0.048, 0.075, 0);
     j5Group.add(fingerLeft);
 
     const fingerRight = new THREE.Mesh(
-      new THREE.BoxGeometry(0.024, 0.11, 0.032),
+      new THREE.BoxGeometry(0.026, 0.13, 0.042),
       brushedAlumMat,
     );
-    fingerRight.position.set(0.045, 0.07, 0);
+    fingerRight.position.set(0.048, 0.075, 0);
     j5Group.add(fingerRight);
 
-    // Precision Laser Welding Torch Nozzle
     const torchNozzle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.014, 0.034, l4 * 0.48, 14),
       weldTipMat,
@@ -593,384 +1069,981 @@ export function FactoryTwinStage3D({
     torchNozzle.position.y = l4 * 0.24;
     j5Group.add(torchNozzle);
 
-    // Dynamic Plasma Weld Arc Core + Spark Halo + Light (visible when welding)
+    // Secondary Plasma Weld Arc (active during manual Weld Jig / G-Code M03)
     const weldArcGroup = new THREE.Group();
     weldArcGroup.position.y = l4 * 0.49;
     j5Group.add(weldArcGroup);
-
-    const weldCoreMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-    const weldCore = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), weldCoreMat);
+    const weldCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 14, 14),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe }),
+    );
     weldArcGroup.add(weldCore);
-
-    const weldHaloMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.65,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const weldHalo = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), weldHaloMat);
+    const weldHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 16, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.65,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
     weldArcGroup.add(weldHalo);
-
-    const sparkMeshes: THREE.Mesh[] = [];
-    const sparkMat = new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-      transparent: true,
-      opacity: 0.9,
-    });
-    for (let i = 0; i < 6; i += 1) {
-      const spark = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.06, 0.016), sparkMat);
-      weldArcGroup.add(spark);
-      sparkMeshes.push(spark);
-    }
-
-    const weldLight = new THREE.PointLight(0x38bdf8, 4.5, 4.2, 1.4);
+    const weldLight = new THREE.PointLight(0x38bdf8, 4.2, 4.2, 1.4);
     weldArcGroup.add(weldLight);
+    weldArcGroup.visible = false;
 
-    // 4. PRECISION LASER WELDING JIG TABLE (aligned right beneath scaled robot weld arc)
+    registerPickable(robotRoot, 'kr60-robot');
+
+    // Auxiliary Right-Side Laser Seam Jig (for manual Weld Jig & G-Code Sequencer)
     const jigGroup = new THREE.Group();
-    jigGroup.position.set(1.26, 0, -0.44);
-    const jigPedestal = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.86, 0.78), darkSteelMat);
-    jigPedestal.position.y = 0.43;
+    jigGroup.position.set(1.32, 0, -0.55);
+    const jigPedestal = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.84, 0.68), darkSteelMat);
+    jigPedestal.position.y = 0.42;
     jigPedestal.castShadow = true;
     jigPedestal.receiveShadow = true;
     jigGroup.add(jigPedestal);
-
-    const jigTop = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.07, 0.88), gunmetalMat);
-    jigTop.position.y = 0.9;
+    const jigTop = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.76), gunmetalMat);
+    jigTop.position.y = 0.87;
     jigGroup.add(jigTop);
-
-    const aeroWorkpiece = new THREE.Mesh(
-      new THREE.BoxGeometry(0.5, 0.14, 0.36),
-      brushedAlumMat,
+    const jigSeam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.022, 0.03),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee }),
     );
-    aeroWorkpiece.position.y = 1.0;
-    aeroWorkpiece.castShadow = true;
-    jigGroup.add(aeroWorkpiece);
-
-    // Glowing titanium weld seam strip
-    const seamMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
-    const weldSeam = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.022, 0.03), seamMat);
-    weldSeam.position.set(0, 1.08, 0);
-    jigGroup.add(weldSeam);
+    jigSeam.position.set(0, 0.92, 0);
+    jigGroup.add(jigSeam);
     scene.add(jigGroup);
 
-    // 5. CNC 5-AXIS MACHINING CENTER (SPINDLE #2) + ANDON TOWER
-    const cncGroup = new THREE.Group();
-    cncGroup.position.set(-2.65, 0, -1.25);
+    // =========================================================================
+    // 6. CHAMFERED 5-AXIS CNC MACHINING CENTER (ILLUMINATED INTERIOR + CHUCK)
+    // =========================================================================
+    const cncRoot = new THREE.Group();
+    scene.add(cncRoot);
 
-    const cncHousing = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.3, 1.85), gunmetalMat);
-    cncHousing.position.y = 1.15;
-    cncHousing.castShadow = true;
-    cncHousing.receiveShadow = true;
-    cncGroup.add(cncHousing);
-
-    // CNC Accent Cyan Door Frame
-    const cncTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(1.36, 1.24, 0.08),
-      new THREE.MeshStandardMaterial({
-        color: 0x0e1726,
-        emissive: 0x06b6d4,
-        emissiveIntensity: 0.25,
-        metalness: 0.5,
-        roughness: 0.3,
-      }),
+    // Main angled CNC cabinet positioned right behind the rotary chuck
+    const cncCabinet = new THREE.Group();
+    cncCabinet.position.set(
+      FACTORY_LAYOUT.cncHousingPos.x,
+      0,
+      FACTORY_LAYOUT.cncHousingPos.z,
     );
-    cncTrim.position.set(0, 1.32, 0.91);
-    cncGroup.add(cncTrim);
+    cncCabinet.rotation.y = 0.56;
+    cncRoot.add(cncCabinet);
 
-    // Interior Glowing Spindle #2 Chamber & Rotating Billet Spindle
-    const spindleChamber = new THREE.Mesh(
-      new THREE.BoxGeometry(1.16, 1.04, 0.14),
-      new THREE.MeshPhysicalMaterial({
-        color: 0x1e293b,
-        transparent: true,
-        opacity: 0.36,
-        roughness: 0.1,
-        metalness: 0.1,
-      }),
-    );
-    spindleChamber.position.set(0, 1.32, 0.93);
-    cncGroup.add(spindleChamber);
+    // Rear & side heavy chamfered enclosure walls (open front machining alcove!)
+    const cncBackWall = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.25, 0.62), cncCabinetMat);
+    cncBackWall.position.set(0, 1.125, -0.52);
+    cncBackWall.castShadow = true;
+    cncBackWall.receiveShadow = true;
+    cncCabinet.add(cncBackWall);
 
-    const spindleRotor = new THREE.Group();
-    spindleRotor.position.set(0, 1.48, 0.78);
-    const spindleShaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.14, 0.52, 16),
-      spindleCoreMat,
-    );
-    spindleRotor.add(spindleShaft);
-    const spindleFin = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.12, 0.08),
-      spindleCoreMat,
-    );
-    spindleFin.position.y = -0.18;
-    spindleRotor.add(spindleFin);
-    cncGroup.add(spindleRotor);
+    const cncLeftWall = new THREE.Mesh(new THREE.BoxGeometry(0.36, 2.25, 1.55), cncCabinetMat);
+    cncLeftWall.position.set(-0.88, 1.125, -0.05);
+    cncLeftWall.castShadow = true;
+    cncCabinet.add(cncLeftWall);
 
-    // Thermal Exhaust Heat-Sink Manifold on CNC roof (glows hot during Spindle Overheat!)
-    const exhaustRadiator = new THREE.Mesh(
-      new THREE.BoxGeometry(1.3, 0.34, 1.1),
-      spindleCoreMat,
-    );
-    exhaustRadiator.position.set(0, 2.47, -0.15);
-    exhaustRadiator.castShadow = true;
-    cncGroup.add(exhaustRadiator);
+    const cncRightWall = new THREE.Mesh(new THREE.BoxGeometry(0.36, 2.25, 1.55), cncCabinetMat);
+    cncRightWall.position.set(0.88, 1.125, -0.05);
+    cncRightWall.castShadow = true;
+    cncCabinet.add(cncRightWall);
 
-    // 3-Tier Vertical Industrial Andon Tower Light
+    // Chamfered roof hood & lower worktable apron
+    const cncRoof = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.34, 1.66), gunmetalMat);
+    cncRoof.position.set(0, 2.15, -0.02);
+    cncRoof.castShadow = true;
+    cncCabinet.add(cncRoof);
+
+    const cncBasePlinth = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.76, 1.58), darkSteelMat);
+    cncBasePlinth.position.set(0, 0.38, -0.04);
+    cncBasePlinth.castShadow = true;
+    cncBasePlinth.receiveShadow = true;
+    cncCabinet.add(cncBasePlinth);
+
+    // Illuminated polycarbonate viewing side-trim & glowing cyan interior header bar
+    const cncHeaderLed = new THREE.Mesh(
+      new THREE.BoxGeometry(1.36, 0.06, 0.14),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe }),
+    );
+    cncHeaderLed.position.set(0, 1.94, 0.45);
+    cncCabinet.add(cncHeaderLed);
+
+    const cncAccentFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.42, 0.08, 0.08),
+      new THREE.MeshBasicMaterial({ color: 0x22d3ee }),
+    );
+    cncAccentFrame.position.set(0, 2.02, 0.78);
+    cncCabinet.add(cncAccentFrame);
+
+    // Side polycarbonate inspection glass panels framing the open robot-loading bay
+    const cncGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.22,
+      roughness: 0.08,
+      metalness: 0.15,
+    });
+    const glassL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.12, 0.56), cncGlassMat);
+    glassL.position.set(-0.7, 1.38, 0.46);
+    cncCabinet.add(glassL);
+
+    const glassR = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.12, 0.56), cncGlassMat);
+    glassR.position.set(0.7, 1.38, 0.46);
+    cncCabinet.add(glassR);
+
+    // Side CNC Controller HMI Screen Console
+    const hmiScreen = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.42, 0.52),
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }),
+    );
+    hmiScreen.position.set(1.08, 1.48, 0.32);
+    cncCabinet.add(hmiScreen);
+
+    // Roof Ribbed Thermal Exhaust Radiator Manifold (Glows white-hot on overheat!)
+    const exhaustBase = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.24, 0.96), spindleCoreMat);
+    exhaustBase.position.set(0, 2.42, -0.14);
+    exhaustBase.castShadow = true;
+    cncCabinet.add(exhaustBase);
+    for (let fin = -4; fin <= 4; fin += 1) {
+      const radiatorFin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.88), spindleCoreMat);
+      radiatorFin.position.set(fin * 0.14, 2.58, -0.14);
+      cncCabinet.add(radiatorFin);
+    }
+
+    // 3-Tier Vertical Industrial Andon Tower on CNC Roof
     const andonPole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.03, 0.55, 10),
+      new THREE.CylinderGeometry(0.025, 0.03, 0.52, 10),
       darkSteelMat,
     );
-    andonPole.position.set(0.82, 2.55, 0.68);
-    cncGroup.add(andonPole);
+    andonPole.position.set(0.84, 2.55, 0.54);
+    cncCabinet.add(andonPole);
 
     const andonGreenMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
-    const andonAmberMat = new THREE.MeshBasicMaterial({ color: 0x451a03 });
-    const andonRedMat = new THREE.MeshBasicMaterial({ color: 0x450a0a });
+    const andonAmberMat = new THREE.MeshBasicMaterial({ color: 0x3b2004 });
+    const andonRedMat = new THREE.MeshBasicMaterial({ color: 0x3f0a0a });
 
     const andonGreen = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.12, 14), andonGreenMat);
-    andonGreen.position.set(0.82, 2.86, 0.68);
-    cncGroup.add(andonGreen);
+    andonGreen.position.set(0.84, 2.86, 0.54);
+    cncCabinet.add(andonGreen);
 
     const andonAmber = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.12, 14), andonAmberMat);
-    andonAmber.position.set(0.82, 2.99, 0.68);
-    cncGroup.add(andonAmber);
+    andonAmber.position.set(0.84, 2.99, 0.54);
+    cncCabinet.add(andonAmber);
 
     const andonRed = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.12, 14), andonRedMat);
-    andonRed.position.set(0.82, 3.12, 0.68);
-    cncGroup.add(andonRed);
+    andonRed.position.set(0.84, 3.12, 0.54);
+    cncCabinet.add(andonRed);
 
     const cncBeaconLight = new THREE.PointLight(0x10b981, 1.6, 5.2, 1.5);
-    cncBeaconLight.position.set(0.82, 3.2, 0.68);
-    cncGroup.add(cncBeaconLight);
-    scene.add(cncGroup);
+    cncBeaconLight.position.set(0.84, 3.22, 0.54);
+    cncCabinet.add(cncBeaconLight);
 
-    // 6. ANIMATED PRODUCTION CONVEYOR LINE & OPTICAL QA VISION ARCH
+    // Exact World-Space 5-Axis Rotary Trunnion Chuck & Vertical Moving Spindle Quill
+    const cncChuckBase = new THREE.Group();
+    cncChuckBase.position.set(
+      FACTORY_LAYOUT.cncChuckPos.x,
+      0,
+      FACTORY_LAYOUT.cncChuckPos.z,
+    );
+    cncRoot.add(cncChuckBase);
+
+    const chuckPedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.36, 0.44, 0.78, 20),
+      darkSteelMat,
+    );
+    chuckPedestal.position.y = 0.39;
+    chuckPedestal.castShadow = true;
+    cncChuckBase.add(chuckPedestal);
+
+    const rotaryTable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.34, 0.12, 24),
+      brushedAlumMat,
+    );
+    rotaryTable.position.y = 0.84;
+    cncChuckBase.add(rotaryTable);
+
+    // 3 Hydraulic Chuck Clamping Jaws
+    for (let j = 0; j < 3; j += 1) {
+      const ang = (j / 3) * Math.PI * 2;
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.08, 0.06), safetyAmberMat);
+      jaw.position.set(Math.cos(ang) * 0.22, 0.94, Math.sin(ang) * 0.22);
+      jaw.rotation.y = -ang;
+      cncChuckBase.add(jaw);
+    }
+
+    // Live Vertical Z-Axis Plunging High-Speed Spindle Quill & Carbide End-Mill
+    const spindleHeadGroup = new THREE.Group();
+    spindleHeadGroup.position.set(0, 1.65, 0);
+    cncChuckBase.add(spindleHeadGroup);
+
+    const spindleCarriage = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.36, 0.34),
+      robotServoMat,
+    );
+    spindleCarriage.position.y = 0.24;
+    spindleHeadGroup.add(spindleCarriage);
+
+    const spindleBearingRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.145, 0.022, 12, 24),
+      bearingCollarMat,
+    );
+    spindleBearingRing.rotation.x = Math.PI / 2;
+    spindleBearingRing.position.y = 0.05;
+    spindleHeadGroup.add(spindleBearingRing);
+
+    const spindleRotor = new THREE.Group();
+    const spindleShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.085, 0.3, 18),
+      spindleCoreMat,
+    );
+    spindleShaft.position.y = -0.1;
+    spindleRotor.add(spindleShaft);
+
+    const carbideTool = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.022, 0.22, 12),
+      weldTipMat,
+    );
+    carbideTool.position.y = -0.34;
+    spindleRotor.add(carbideTool);
+    spindleHeadGroup.add(spindleRotor);
+
+    // Interior chamber subtle cool-white worklight
+    const cncInteriorLight = new THREE.PointLight(0xe0f2fe, 2.2, 3.8, 1.5);
+    cncInteriorLight.position.set(
+      FACTORY_LAYOUT.cncChuckPos.x + 0.15,
+      1.82,
+      FACTORY_LAYOUT.cncChuckPos.z + 0.15,
+    );
+    cncRoot.add(cncInteriorLight);
+
+    registerPickable(cncRoot, 'cnc-mill');
+
+    // =========================================================================
+    // 7. MOTORIZED ROLLER CONVEYOR + AI VISION TUNNEL + PNEUMATIC REJECT PUSHER
+    // =========================================================================
     const convGroup = new THREE.Group();
-    convGroup.position.set(0.5, 0, 1.85);
-    const convLength = 8.4;
+    convGroup.position.set(0, 0, FACTORY_LAYOUT.conveyorZ);
+    const convLength = 9.4;
 
-    // Conveyor steel side frames & legs
     const railSideA = new THREE.Mesh(new THREE.BoxGeometry(convLength, 0.14, 0.08), darkSteelMat);
-    railSideA.position.set(0, 0.72, 0.44);
+    railSideA.position.set(0, 0.75, 0.42);
     railSideA.castShadow = true;
     convGroup.add(railSideA);
 
     const railSideB = new THREE.Mesh(new THREE.BoxGeometry(convLength, 0.14, 0.08), darkSteelMat);
-    railSideB.position.set(0, 0.72, -0.44);
+    railSideB.position.set(0, 0.75, -0.42);
     railSideB.castShadow = true;
     convGroup.add(railSideB);
 
-    for (const lx of [-3.8, -1.3, 1.3, 3.8]) {
-      for (const lz of [-0.4, 0.4]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.72, 0.08), darkSteelMat);
-        leg.position.set(lx, 0.36, lz);
+    // Yellow low-profile guide rails along belt edges
+    const guideA = new THREE.Mesh(new THREE.BoxGeometry(convLength - 0.4, 0.035, 0.025), safetyAmberMat);
+    guideA.position.set(0, 0.84, 0.39);
+    convGroup.add(guideA);
+
+    const guideB = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.035, 0.025), safetyAmberMat);
+    guideB.position.set(-1.1, 0.84, -0.39);
+    convGroup.add(guideB);
+
+    for (const lx of [-4.3, -1.8, 0.6, 2.9, 4.35]) {
+      for (const lz of [-0.38, 0.38]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.74, 0.08), darkSteelMat);
+        leg.position.set(lx, 0.37, lz);
         leg.castShadow = true;
         convGroup.add(leg);
       }
     }
 
-    // Conveyor Rollers
+    // 28 Spinning Brushed Aluminum Rollers
     const rollerMeshes: THREE.Mesh[] = [];
-    const rollerGeo = new THREE.CylinderGeometry(0.042, 0.042, 0.78, 12);
+    const rollerGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.74, 12);
     rollerGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 24; i += 1) {
-      const rx = -convLength * 0.46 + (i / 23) * (convLength * 0.92);
+    for (let i = 0; i < 28; i += 1) {
+      const rx = -4.45 + (i / 27) * 8.4;
       const roller = new THREE.Mesh(rollerGeo, brushedAlumMat);
-      roller.position.set(rx, 0.72, 0);
+      roller.position.set(rx, 0.76, 0);
       convGroup.add(roller);
       rollerMeshes.push(roller);
     }
 
-    // Sliding CNC Aluminum Workpieces on Conveyor
-    interface ConveyorPart {
-      mesh: THREE.Group;
-      xPos: number;
-      inspectedThisPass: boolean;
-    }
-    const conveyorParts: ConveyorPart[] = [];
-    for (let i = 0; i < 6; i += 1) {
-      const partGrp = new THREE.Group();
-      const baseBlock = new THREE.Mesh(
-        new THREE.BoxGeometry(0.38, 0.11, 0.32),
-        brushedAlumMat,
-      );
-      baseBlock.position.y = 0.055;
-      baseBlock.castShadow = true;
-      partGrp.add(baseBlock);
+    // Pickup Photo-Eye Laser Sensor Post at X = conveyorPickupX (-0.18)
+    const sensorPost = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.06), safetyAmberMat);
+    sensorPost.position.set(FACTORY_LAYOUT.conveyorPickupX, 0.92, 0.44);
+    convGroup.add(sensorPost);
+    const pickupBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, 0.82, 8),
+      new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+    );
+    pickupBeam.rotation.x = Math.PI / 2;
+    pickupBeam.position.set(FACTORY_LAYOUT.conveyorPickupX, 0.92, 0);
+    convGroup.add(pickupBeam);
 
-      const topRib = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.07, 0.2),
-        gunmetalMat,
-      );
-      topRib.position.y = 0.145;
-      partGrp.add(topRib);
+    // Outbound Shipping Pallet Platform at X = 4.18
+    const outPalletBase = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.08, 0.78), palletWoodMat);
+    outPalletBase.position.set(FACTORY_LAYOUT.outboundPalletX, 0.78, 0);
+    outPalletBase.receiveShadow = true;
+    convGroup.add(outPalletBase);
 
-      const xPos = -3.8 + i * 1.4;
-      partGrp.position.set(xPos, 0.76, 0);
-      convGroup.add(partGrp);
-      conveyorParts.push({ mesh: partGrp, xPos, inspectedThisPass: xPos > 2.65 });
-    }
+    scene.add(convGroup);
 
-    // Optical QA Vision Inspection Arch at x = 2.65 local (clear panoramic sightline to 6-axis robot!)
-    const qaArchX = 2.65;
-    const qaPillarL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.9, 0.16), gunmetalMat);
-    qaPillarL.position.set(qaArchX, 0.95, 0.56);
+    // AI Optical Vision Inspection Tunnel + Mechanical Red Pneumatic Reject Pusher (Clickable as 'vision-gate')
+    const visionGateRoot = new THREE.Group();
+    scene.add(visionGateRoot);
+
+    const qaX = FACTORY_LAYOUT.visionArchX;
+    const qaZ = FACTORY_LAYOUT.conveyorZ;
+
+    const qaPillarL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.95, 0.18), gunmetalMat);
+    qaPillarL.position.set(qaX, 0.975, qaZ + 0.56);
     qaPillarL.castShadow = true;
-    convGroup.add(qaPillarL);
+    visionGateRoot.add(qaPillarL);
 
-    const qaPillarR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.9, 0.16), gunmetalMat);
-    qaPillarR.position.set(qaArchX, 0.95, -0.56);
+    const qaPillarR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.95, 0.18), gunmetalMat);
+    qaPillarR.position.set(qaX, 0.975, qaZ - 0.56);
     qaPillarR.castShadow = true;
-    convGroup.add(qaPillarR);
+    visionGateRoot.add(qaPillarR);
 
-    const qaHeader = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 1.32), darkSteelMat);
-    qaHeader.position.set(qaArchX, 1.88, 0);
+    const qaHeader = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 1.36), darkSteelMat);
+    qaHeader.position.set(qaX, 1.92, qaZ);
     qaHeader.castShadow = true;
-    convGroup.add(qaHeader);
+    visionGateRoot.add(qaHeader);
 
-    // Glowing Cyan Optical Vision Laser Scan Curtain
+    // Twin Industrial GigE Machine Vision Cameras under arch header
+    for (const cz of [-0.18, 0.18]) {
+      const camBody = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.16, 12), robotServoMat);
+      camBody.position.set(qaX, 1.68, qaZ + cz);
+      visionGateRoot.add(camBody);
+      const ringLed = new THREE.Mesh(
+        new THREE.TorusGeometry(0.065, 0.014, 8, 18),
+        new THREE.MeshBasicMaterial({ color: 0x10b981 }),
+      );
+      ringLed.rotation.x = Math.PI / 2;
+      ringLed.position.set(qaX, 1.6, qaZ + cz);
+      visionGateRoot.add(ringLed);
+    }
+
+    // Sweeping Emerald/Crimson Optical Vision Laser Sheet
     const laserCurtainMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
+      color: 0x10b981,
       transparent: true,
       opacity: 0.44,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const laserCurtain = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.06, 1.05),
-      laserCurtainMat,
-    );
+    const laserCurtain = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.98), laserCurtainMat);
     laserCurtain.rotation.y = Math.PI / 2;
-    laserCurtain.scale.x = 14;
-    laserCurtain.position.set(qaArchX, 1.24, 0);
-    convGroup.add(laserCurtain);
+    laserCurtain.position.set(qaX, 1.24, qaZ);
+    visionGateRoot.add(laserCurtain);
 
-    // Optical QA Beacon Dome (Emerald PASS / Crimson REJECT)
     const qaBeaconMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
     const qaBeaconMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.09, 0.2, 16),
+      new THREE.CylinderGeometry(0.085, 0.095, 0.2, 16),
       qaBeaconMat,
     );
-    qaBeaconMesh.position.set(qaArchX, 2.12, 0);
-    convGroup.add(qaBeaconMesh);
+    qaBeaconMesh.position.set(qaX, 2.18, qaZ);
+    visionGateRoot.add(qaBeaconMesh);
 
-    const qaLight = new THREE.PointLight(0x22d3ee, 2.0, 4.4, 1.6);
-    qaLight.position.set(qaArchX, 1.6, 0);
-    convGroup.add(qaLight);
-    scene.add(convGroup);
+    const qaLight = new THREE.PointLight(0x10b981, 2.1, 4.4, 1.5);
+    qaLight.position.set(qaX, 1.56, qaZ);
+    visionGateRoot.add(qaLight);
 
-    // 7. TWO AUTONOMOUS AGV SMART FORKLIFTS (AGV-01, AGV-02)
-    const buildAgvForklift = () => {
+    // Mechanical Red Pneumatic Reject Pusher at X = rejectPusherX (3.10)
+    const rejX = FACTORY_LAYOUT.rejectPusherX;
+    const pistonMount = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.88, 0.26), darkSteelMat);
+    pistonMount.position.set(rejX, 0.44, qaZ + 0.62);
+    pistonMount.castShadow = true;
+    visionGateRoot.add(pistonMount);
+
+    const pneumaticCylinder = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.082, 0.082, 0.56, 16),
+      pusherRedMat,
+    );
+    pneumaticCylinder.rotation.x = Math.PI / 2;
+    pneumaticCylinder.position.set(rejX, 0.92, qaZ + 0.72);
+    pneumaticCylinder.castShadow = true;
+    visionGateRoot.add(pneumaticCylinder);
+
+    // Animated Piston Ram Group (slides along -Z across conveyor when firing!)
+    const rejectRamGroup = new THREE.Group();
+    rejectRamGroup.position.set(rejX, 0.92, qaZ + 0.44);
+    const ramRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.028, 0.78, 12),
+      brushedAlumMat,
+    );
+    ramRod.rotation.x = Math.PI / 2;
+    ramRod.position.z = 0.26;
+    rejectRamGroup.add(ramRod);
+
+    const ramPaddle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.16, 0.05),
+      pusherRedMat,
+    );
+    ramPaddle.position.z = -0.06;
+    ramPaddle.castShadow = true;
+    rejectRamGroup.add(ramPaddle);
+    visionGateRoot.add(rejectRamGroup);
+
+    // Reject Warning Amber/Red Beacon on Piston Housing
+    const rejectBeaconMat = new THREE.MeshBasicMaterial({ color: 0x450a0a });
+    const rejectBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 12, 12),
+      rejectBeaconMat,
+    );
+    rejectBeacon.position.set(rejX, 1.08, qaZ + 0.72);
+    visionGateRoot.add(rejectBeacon);
+
+    // Inclined Steel Scrap Reject Chute feeding Scrap Bin at (3.10, 0, 0.04)
+    const chuteBed = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.04, 0.92), gunmetalMat);
+    chuteBed.position.set(rejX, 0.58, qaZ - 0.78);
+    chuteBed.rotation.x = 0.44;
+    chuteBed.receiveShadow = true;
+    visionGateRoot.add(chuteBed);
+
+    for (const sx of [-0.26, 0.26]) {
+      const sideLip = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.12, 0.92), pusherRedMat);
+      sideLip.position.set(rejX + sx, 0.63, qaZ - 0.78);
+      sideLip.rotation.x = 0.44;
+      visionGateRoot.add(sideLip);
+    }
+
+    // Open-Top Industrial Steel Scrap Reject Bin
+    const binX = FACTORY_LAYOUT.scrapBinPos.x;
+    const binZ = FACTORY_LAYOUT.scrapBinPos.z;
+    const binFloor = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.06, 0.72), darkSteelMat);
+    binFloor.position.set(binX, 0.08, binZ);
+    visionGateRoot.add(binFloor);
+
+    const binWalls: Array<[number, number, number, number, number]> = [
+      [0.86, 0.42, 0.05, binX, binZ - 0.34],
+      [0.86, 0.42, 0.05, binX, binZ + 0.34],
+      [0.05, 0.42, 0.72, binX - 0.41, binZ],
+      [0.05, 0.42, 0.72, binX + 0.41, binZ],
+    ];
+    for (const [bw, bh, bd, bx, bz] of binWalls) {
+      const wMesh = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), darkSteelMat);
+      wMesh.position.set(bx, 0.26, bz);
+      wMesh.castShadow = true;
+      visionGateRoot.add(wMesh);
+    }
+    const binRim = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.045, 0.76), pusherRedMat);
+    binRim.position.set(binX, 0.48, binZ);
+    visionGateRoot.add(binRim);
+
+    registerPickable(visionGateRoot, 'vision-gate');
+
+    // =========================================================================
+    // 8. LIVE WORKPIECE 3D MESH POOL (RAW BILLET -> GLEAMING AEROSPACE BRACKET)
+    // =========================================================================
+    const workpieceGroup = new THREE.Group();
+    scene.add(workpieceGroup);
+
+    const wpPocketMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      metalness: 0.72,
+      roughness: 0.38,
+    });
+    const wpCrackMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+
+    interface WorkpiecePoolItem {
+      root: THREE.Group;
+      rawGroup: THREE.Group;
+      machinedGroup: THREE.Group;
+      crackMarker: THREE.Mesh;
+      rawMat: THREE.MeshStandardMaterial;
+      machinedMat: THREE.MeshStandardMaterial;
+    }
+
+    const workpiecePool: WorkpiecePoolItem[] = [];
+    for (let i = 0; i < 18; i += 1) {
+      const rawMat = new THREE.MeshStandardMaterial({
+        color: 0x9aa9be,
+        metalness: 0.65,
+        roughness: 0.42,
+      });
+      const machinedMat = new THREE.MeshStandardMaterial({
+        color: 0xe2ecfa,
+        metalness: 0.92,
+        roughness: 0.14,
+      });
+      const pair = createWorkpieceMeshPair(rawMat, machinedMat, wpPocketMat, wpCrackMat);
+      pair.root.visible = false;
+      workpieceGroup.add(pair.root);
+      workpiecePool.push({ ...pair, rawMat, machinedMat });
+    }
+
+    // =========================================================================
+    // 9. 160 BALLISTIC INCANDESCENT CNC SPARK STREAKS + 48 OVERHEAT SMOKE PUFFS
+    // =========================================================================
+    const sparkPositions = new Float32Array(SPARK_POOL_SIZE * 2 * 3);
+    const sparkColors = new Float32Array(SPARK_POOL_SIZE * 2 * 3);
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
+    sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
+    const sparkLineMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sparkLines = new THREE.LineSegments(sparkGeo, sparkLineMat);
+    sparkLines.frustumCulled = false;
+    scene.add(sparkLines);
+
+    // Bright incandescent spark core point sprites for extra sparkle glow
+    const sparkPointPos = new Float32Array(SPARK_POOL_SIZE * 3);
+    const sparkPointColors = new Float32Array(SPARK_POOL_SIZE * 3);
+    const sparkPointGeo = new THREE.BufferGeometry();
+    sparkPointGeo.setAttribute('position', new THREE.BufferAttribute(sparkPointPos, 3));
+    sparkPointGeo.setAttribute('color', new THREE.BufferAttribute(sparkPointColors, 3));
+    const sparkPointMat = new THREE.PointsMaterial({
+      size: 0.11,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sparkPoints = new THREE.Points(sparkPointGeo, sparkPointMat);
+    sparkPoints.frustumCulled = false;
+    scene.add(sparkPoints);
+
+    // Incandescent CNC cutter-billet arc-flash core glow sphere
+    const cncFlashGroup = new THREE.Group();
+    cncFlashGroup.position.set(
+      FACTORY_LAYOUT.cncChuckPos.x,
+      FACTORY_LAYOUT.cncChuckPos.y + 0.12,
+      FACTORY_LAYOUT.cncChuckPos.z,
+    );
+    const cncFlashCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.085, 14, 14),
+      new THREE.MeshBasicMaterial({ color: 0xfffbeb }),
+    );
+    cncFlashGroup.add(cncFlashCore);
+    const cncFlashHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 16, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0xff8c1a,
+        transparent: true,
+        opacity: 0.58,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    cncFlashGroup.add(cncFlashHalo);
+    scene.add(cncFlashGroup);
+
+    // Overheat dark billowing smoke particle system
+    const smokeTex = createSmokeParticleTexture();
+    const smokePositions = new Float32Array(SMOKE_POOL_SIZE * 3);
+    const smokeGeo = new THREE.BufferGeometry();
+    smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePositions, 3));
+    const smokeMat = new THREE.PointsMaterial({
+      size: 0.72,
+      map: smokeTex,
+      color: 0x334155,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const smokePoints = new THREE.Points(smokeGeo, smokeMat);
+    smokePoints.frustumCulled = false;
+    smokePoints.visible = false;
+    scene.add(smokePoints);
+
+    // =========================================================================
+    // 10. TWO AUTONOMOUS AGV FORKLIFTS + LIVE GLOWING CYAN/LIME A* PATH TUBES
+    // =========================================================================
+    const buildAgvForklift = (accentHex: number, machineId: InspectableMachineId) => {
       const agv = new THREE.Group();
-      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.36, 0.72), agvChassisMat);
-      chassis.position.y = 0.24;
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.32, 0.68), agvChassisMat);
+      chassis.position.y = 0.22;
       chassis.castShadow = true;
       agv.add(chassis);
 
-      const hood = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.32, 0.68), agvBodyMat);
-      hood.position.set(-0.14, 0.56, 0);
+      const hood = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.3, 0.64), agvBodyMat);
+      hood.position.set(-0.14, 0.52, 0);
       hood.castShadow = true;
       agv.add(hood);
 
-      // Steel Mast & Forks carrying CNC billet crate
-      const mastL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.1, 0.07), darkSteelMat);
-      mastL.position.set(0.46, 0.62, 0.24);
-      agv.add(mastL);
+      // Identification LED side accent strip (Cyan for AGV-01, Lime for AGV-02)
+      const accentMat = new THREE.MeshBasicMaterial({ color: accentHex });
+      for (const sz of [-0.33, 0.33]) {
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.045, 0.02), accentMat);
+        strip.position.set(-0.12, 0.44, sz);
+        agv.add(strip);
+      }
 
-      const mastR = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.1, 0.07), darkSteelMat);
-      mastR.position.set(0.46, 0.62, -0.24);
-      agv.add(mastR);
+      // Steel Mast & Forks carrying aerospace billet crate
+      for (const mz of [-0.22, 0.22]) {
+        const mast = new THREE.Mesh(new THREE.BoxGeometry(0.065, 1.02, 0.065), darkSteelMat);
+        mast.position.set(0.42, 0.58, mz);
+        agv.add(mast);
+      }
+      for (const fz of [-0.16, 0.16]) {
+        const fork = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.036, 0.08), brushedAlumMat);
+        fork.position.set(0.74, 0.14, fz);
+        agv.add(fork);
+      }
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.32, 0.48), brushedAlumMat);
+      crate.position.set(0.74, 0.32, 0);
+      crate.castShadow = true;
+      agv.add(crate);
 
-      const forkL = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.09), brushedAlumMat);
-      forkL.position.set(0.8, 0.16, 0.18);
-      agv.add(forkL);
-
-      const forkR = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.09), brushedAlumMat);
-      forkR.position.set(0.8, 0.16, -0.18);
-      agv.add(forkR);
-
-      const palletCrate = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.34, 0.54), brushedAlumMat);
-      palletCrate.position.set(0.82, 0.36, 0);
-      palletCrate.castShadow = true;
-      agv.add(palletCrate);
-
-      // Roof LiDAR Turret + Amber Strobe Beacon
-      const lidar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.14, 16), darkSteelMat);
-      lidar.position.set(-0.12, 0.79, 0);
+      // Roof 360° LiDAR Scanner Turret + Rotating Scan Ring + Amber Strobe
+      const lidar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.13, 0.13, 16),
+        darkSteelMat,
+      );
+      lidar.position.set(-0.12, 0.74, 0);
       agv.add(lidar);
 
+      const lidarRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.125, 0.015, 8, 24),
+        accentMat,
+      );
+      lidarRing.rotation.x = Math.PI / 2;
+      lidarRing.position.set(-0.12, 0.76, 0);
+      agv.add(lidarRing);
+
       const strobeMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-      const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 12), strobeMat);
-      strobe.position.set(-0.12, 0.91, 0);
+      const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.065, 12, 12), strobeMat);
+      strobe.position.set(-0.12, 0.87, 0);
       agv.add(strobe);
 
-      // 4 industrial wheels
-      const wheelGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.1, 14);
+      // Front floor-projected safety blue spotlight patch
+      const spotPatch = new THREE.Mesh(
+        new THREE.CircleGeometry(0.24, 16),
+        new THREE.MeshBasicMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.3,
+          depthWrite: false,
+        }),
+      );
+      spotPatch.rotation.x = -Math.PI / 2;
+      spotPatch.position.set(1.25, 0.018, 0);
+      agv.add(spotPatch);
+
+      // 4 Industrial Rubber Wheels
+      const wheelGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.09, 14);
       wheelGeo.rotateX(Math.PI / 2);
       const wheelMat = new THREE.MeshStandardMaterial({ color: 0x090d14, roughness: 0.85 });
       for (const [wx, wz] of [
-        [-0.36, 0.36],
-        [0.32, 0.36],
-        [-0.36, -0.36],
-        [0.32, -0.36],
+        [-0.34, 0.34],
+        [0.3, 0.34],
+        [-0.34, -0.34],
+        [0.3, -0.34],
       ]) {
         const w = new THREE.Mesh(wheelGeo, wheelMat);
-        w.position.set(wx, 0.12, wz);
+        w.position.set(wx, 0.11, wz);
         agv.add(w);
       }
 
-      return { agv, strobeMat };
+      registerPickable(agv, machineId);
+      return { agv, strobeMat, lidarRing };
     };
 
-    const agv1 = buildAgvForklift();
-    agv1.agv.position.set(-2.4, 0, 3.65);
-    scene.add(agv1.agv);
+    const agv1Mesh = buildAgvForklift(0x22d3ee, 'agv-01');
+    scene.add(agv1Mesh.agv);
+    const agv2Mesh = buildAgvForklift(0x84cc16, 'agv-02');
+    scene.add(agv2Mesh.agv);
 
-    const agv2 = buildAgvForklift();
-    agv2.agv.position.set(2.8, 0, 4.35);
-    agv2.agv.rotation.y = Math.PI;
-    scene.add(agv2.agv);
+    // Dynamic 3D Floor Obstacles Group + Live Glowing A* Path Tubes Group
+    const obstaclesGroup = new THREE.Group();
+    scene.add(obstaclesGroup);
 
-    // Interactive Pointer Orbit + Scroll Zoom
+    const agvPathsGroup = new THREE.Group();
+    scene.add(agvPathsGroup);
+
+    const pathMatCyan = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const pathMatLime = new THREE.MeshBasicMaterial({
+      color: 0x84cc16,
+      transparent: true,
+      opacity: 0.9,
+    });
+
+    const rebuildObstacleMeshes = (sim: FactorySimulationState) => {
+      while (obstaclesGroup.children.length > 0) {
+        const child = obstaclesGroup.children.pop()!;
+        child.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+        });
+      }
+      for (const key of sim.obstacles) {
+        const { col, row } = parseCellKey(key);
+        const wPos = gridToWorld(col, row, sim.gridConfig);
+        const crateMesh = buildSafetyPalletMesh(hazardCrateMat, palletWoodMat, darkSteelMat);
+        crateMesh.position.set(wPos.x, 0, wPos.z);
+        obstaclesGroup.add(crateMesh);
+      }
+    };
+
+    const rebuildAgvPathMeshes = (sim: FactorySimulationState) => {
+      while (agvPathsGroup.children.length > 0) {
+        const child = agvPathsGroup.children.pop()!;
+        if (child instanceof THREE.Mesh) child.geometry.dispose();
+      }
+      const mats = [pathMatCyan, pathMatLime];
+      sim.agvs.forEach((agv, idx) => {
+        if (agv.worldPath.length < 2) return;
+        const pts = agv.worldPath.map((p) => new THREE.Vector3(p.x, 0.062 + idx * 0.012, p.z));
+        const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.14);
+        const tubeGeo = new THREE.TubeGeometry(curve, Math.max(16, pts.length * 6), 0.064, 10, false);
+        const tubeMesh = new THREE.Mesh(tubeGeo, mats[idx]);
+        agvPathsGroup.add(tubeMesh);
+
+        // Glowing waypoint node beads along the A* route
+        for (let k = 1; k < pts.length - 1; k += 2) {
+          const bead = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 10), mats[idx]);
+          bead.position.copy(pts[k]);
+          agvPathsGroup.add(bead);
+        }
+
+        // Glowing destination goal beacon disc
+        const goalPt = pts[pts.length - 1];
+        const disc = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.28, 24), mats[idx]);
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(goalPt.x, 0.036, goalPt.z);
+        agvPathsGroup.add(disc);
+      });
+    };
+
+    // =========================================================================
+    // 11. INTERACTIVE MODE OVERLAY HELPERS (OBSTACLE GHOST + ROBOT IK ENVELOPE)
+    // =========================================================================
+    const obstacleGhostMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.42,
+      wireframe: false,
+    });
+    const obstacleGhost = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.46), obstacleGhostMat);
+    obstacleGhost.visible = false;
+    scene.add(obstacleGhost);
+
+    // Translucent Cyan Cylindrical Reach Safety Envelope (visible in Command Robot 3D mode!)
+    const envRadiusWorld = (FACTORY_LAYOUT.maxSafeReachMm / 1000) * FACTORY_LAYOUT.robotScale;
+    const ikEnvelopeGroup = new THREE.Group();
+    const ikCylMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.09,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ikCylinder = new THREE.Mesh(
+      new THREE.CylinderGeometry(envRadiusWorld, envRadiusWorld, 1.65, 48, 1, true),
+      ikCylMat,
+    );
+    ikCylinder.position.y = 0.85;
+    ikEnvelopeGroup.add(ikCylinder);
+
+    const ikTopRing = new THREE.Mesh(
+      new THREE.RingGeometry(envRadiusWorld - 0.04, envRadiusWorld, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+      }),
+    );
+    ikTopRing.rotation.x = -Math.PI / 2;
+    ikTopRing.position.y = 0.035;
+    ikEnvelopeGroup.add(ikTopRing);
+
+    const ikUpperRing = new THREE.Mesh(
+      new THREE.TorusGeometry(envRadiusWorld, 0.018, 8, 64),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.6 }),
+    );
+    ikUpperRing.rotation.x = Math.PI / 2;
+    ikUpperRing.position.y = 1.66;
+    ikEnvelopeGroup.add(ikUpperRing);
+    ikEnvelopeGroup.visible = false;
+    scene.add(ikEnvelopeGroup);
+
+    // Glowing 3D Target Reticle Sphere (when user clicks in Command Robot 3D mode!)
+    const reticleGroup = new THREE.Group();
+    const reticleSphereMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const reticleSphere = new THREE.Mesh(new THREE.SphereGeometry(0.085, 18, 18), reticleSphereMat);
+    reticleGroup.add(reticleSphere);
+
+    const reticleRingA = new THREE.Mesh(
+      new THREE.TorusGeometry(0.16, 0.012, 8, 32),
+      reticleSphereMat,
+    );
+    reticleGroup.add(reticleRingA);
+
+    const reticleRingB = new THREE.Mesh(
+      new THREE.TorusGeometry(0.22, 0.01, 8, 32),
+      reticleSphereMat,
+    );
+    reticleRingB.rotation.x = Math.PI / 2;
+    reticleGroup.add(reticleRingB);
+    reticleGroup.visible = false;
+    scene.add(reticleGroup);
+
+    // =========================================================================
+    // 12. DIRECT 3D RAYCAST + ORBIT CONTROLS (CLICK VS DRAG DISAMBIGUATION)
+    // =========================================================================
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const ikWorkPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.96);
+    const rayHitPoint = new THREE.Vector3();
+
     let isDragging = false;
+    let pointerDownX = 0;
+    let pointerDownY = 0;
     let lastX = 0;
     let lastY = 0;
+    let localHoveredMachine: InspectableMachineId | null = null;
+
+    const updateNdc = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    };
+
+    const raycastMachine = (): InspectableMachineId | null => {
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(pickableTargets, true);
+      for (const hit of hits) {
+        const mid = hit.object.userData.machineId as InspectableMachineId | undefined;
+        if (mid) return mid;
+      }
+      return null;
+    };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
       isDragging = true;
+      pointerDownX = e.clientX;
+      pointerDownY = e.clientY;
       lastX = e.clientX;
       lastY = e.clientY;
-      camControlRef.current.isUserOrbiting = true;
       const offset = camera.position.clone().sub(camControlRef.current.currentLook);
       camControlRef.current.spherical.setFromVector3(offset);
       renderer.domElement.setPointerCapture(e.pointerId);
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!isDragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      updateNdc(e);
+      const mode = stateRef.current.floorMode;
 
-      const sp = camControlRef.current.spherical;
-      sp.theta -= dx * 0.0065;
-      sp.phi = Math.min(Math.PI * 0.46, Math.max(0.18, sp.phi - dy * 0.0055));
-      camera.position.copy(camControlRef.current.currentLook).add(
-        new THREE.Vector3().setFromSpherical(sp),
-      );
-      camera.lookAt(camControlRef.current.currentLook);
+      if (isDragging) {
+        const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
+        if (moveDist > 4) {
+          camControlRef.current.isUserOrbiting = true;
+          const dx = e.clientX - lastX;
+          const dy = e.clientY - lastY;
+          const sp = camControlRef.current.spherical;
+          sp.theta -= dx * 0.0062;
+          sp.phi = Math.min(Math.PI * 0.46, Math.max(0.18, sp.phi - dy * 0.0052));
+          camera.position
+            .copy(camControlRef.current.currentLook)
+            .add(new THREE.Vector3().setFromSpherical(sp));
+          camera.lookAt(camControlRef.current.currentLook);
+        }
+        lastX = e.clientX;
+        lastY = e.clientY;
+        return;
+      }
+
+      // Hover feedback per interactive mode
+      if (mode === 'inspect') {
+        obstacleGhost.visible = false;
+        const hitId = raycastMachine();
+        if (hitId !== localHoveredMachine) {
+          localHoveredMachine = hitId;
+          setHoveredMachine(hitId);
+        }
+        renderer.domElement.style.cursor = hitId ? 'pointer' : 'grab';
+      } else if (mode === 'obstacle') {
+        if (localHoveredMachine !== null) {
+          localHoveredMachine = null;
+          setHoveredMachine(null);
+        }
+        raycaster.setFromCamera(pointerNdc, camera);
+        const sim = simRef.current;
+        if (sim && raycaster.ray.intersectPlane(floorPlane, rayHitPoint)) {
+          const cell = worldToGrid(rayHitPoint.x, rayHitPoint.z, sim.gridConfig);
+          if (cell) {
+            const cPos = gridToWorld(cell.col, cell.row, sim.gridConfig);
+            obstacleGhost.position.set(cPos.x, 0.21, cPos.z);
+            obstacleGhost.visible = true;
+            const hasObstacle = sim.obstacles.has(`${cell.col},${cell.row}`);
+            obstacleGhostMat.color.setHex(hasObstacle ? 0xef4444 : 0xfbbf24);
+            renderer.domElement.style.cursor = 'crosshair';
+            return;
+          }
+        }
+        obstacleGhost.visible = false;
+        renderer.domElement.style.cursor = 'grab';
+      } else if (mode === 'command-ik') {
+        obstacleGhost.visible = false;
+        if (localHoveredMachine !== null) {
+          localHoveredMachine = null;
+          setHoveredMachine(null);
+        }
+        renderer.domElement.style.cursor = 'crosshair';
+      }
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      const dragDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
       isDragging = false;
       try {
         renderer.domElement.releasePointerCapture(e.pointerId);
       } catch {
-        // ignore if pointer not captured
+        // ignore if pointer was not captured
+      }
+
+      // Genuine click (< 6px drag) -> Execute Direct 3D Floor Interaction!
+      if (dragDist < 6) {
+        updateNdc(e);
+        const mode = stateRef.current.floorMode;
+        const sim = simRef.current;
+        if (!sim) return;
+
+        if (mode === 'inspect') {
+          const hitId = raycastMachine();
+          if (hitId) {
+            setSelectedMachine(hitId);
+            focusCameraOnMachine(hitId);
+            syncHudNow();
+          }
+        } else if (mode === 'obstacle') {
+          raycaster.setFromCamera(pointerNdc, camera);
+          if (raycaster.ray.intersectPlane(floorPlane, rayHitPoint)) {
+            const cell = worldToGrid(rayHitPoint.x, rayHitPoint.z, sim.gridConfig);
+            if (cell) {
+              const res = toggleFloorObstacle(sim, cell.col, cell.row);
+              if (res.changed) {
+                obstaclesDirtyRef.current = true;
+                pathsDirtyRef.current = true;
+                syncHudNow();
+              }
+            }
+          }
+        } else if (mode === 'command-ik') {
+          raycaster.setFromCamera(pointerNdc, camera);
+          if (raycaster.ray.intersectPlane(ikWorkPlane, rayHitPoint)) {
+            commandRobotTarget3D(sim, {
+              x: rayHitPoint.x,
+              y: rayHitPoint.y,
+              z: rayHitPoint.z,
+            });
+            syncHudNow();
+          }
+        }
       }
     };
 
@@ -979,10 +2052,10 @@ export function FactoryTwinStage3D({
       camControlRef.current.isUserOrbiting = true;
       const offset = camera.position.clone().sub(camControlRef.current.currentLook);
       const sp = new THREE.Spherical().setFromVector3(offset);
-      sp.radius = Math.min(16.5, Math.max(3.2, sp.radius + e.deltaY * 0.006));
-      camera.position.copy(camControlRef.current.currentLook).add(
-        new THREE.Vector3().setFromSpherical(sp),
-      );
+      sp.radius = Math.min(18.0, Math.max(2.8, sp.radius + e.deltaY * 0.006));
+      camera.position
+        .copy(camControlRef.current.currentLook)
+        .add(new THREE.Vector3().setFromSpherical(sp));
       camera.lookAt(camControlRef.current.currentLook);
     };
 
@@ -992,10 +2065,9 @@ export function FactoryTwinStage3D({
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
-    // ResizeObserver for responsive container sizing
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const w = Math.max(300, Math.floor(entry.contentRect.width));
+        const w = Math.max(280, Math.floor(entry.contentRect.width));
         const h = Math.max(260, Math.floor(entry.contentRect.height));
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
@@ -1004,7 +2076,6 @@ export function FactoryTwinStage3D({
     });
     resizeObserver.observe(container);
 
-    // IntersectionObserver GPU throttle when offscreen
     let isVisible = true;
     const io = new IntersectionObserver(
       (entries) => {
@@ -1014,27 +2085,74 @@ export function FactoryTwinStage3D({
     );
     io.observe(container);
 
-    // Animation loop
+    // Initial build of A* paths & obstacles
+    if (simRef.current) {
+      rebuildObstacleMeshes(simRef.current);
+      rebuildAgvPathMeshes(simRef.current);
+      obstaclesDirtyRef.current = false;
+      pathsDirtyRef.current = false;
+    }
+
+    // =========================================================================
+    // 13. 60FPS LIVE CLOSED-LOOP ANIMATION & PHYSICS RENDER LOOP
+    // =========================================================================
     let rafId = 0;
     let prevTime = performance.now();
     let elapsed = 0;
-    let qaFlashTimer = 0;
-    let qaLastPass = true;
-    let qaInspectCounter = 0;
+    let hudTimer = 0;
+    let lastAgvPathSig = '';
 
     const tmpColor = new THREE.Color();
 
+    const getMachineFloorCenter = (
+      id: InspectableMachineId,
+      sim: FactorySimulationState,
+    ): [number, number] => {
+      if (id === 'kr60-robot') return [0, 0];
+      if (id === 'cnc-mill') return [FACTORY_LAYOUT.cncHousingPos.x + 0.35, FACTORY_LAYOUT.cncHousingPos.z + 0.25];
+      if (id === 'vision-gate') return [FACTORY_LAYOUT.visionArchX + 0.35, FACTORY_LAYOUT.conveyorZ];
+      if (id === 'agv-01') return [sim.agvs[0].pos.x, sim.agvs[0].pos.z];
+      return [sim.agvs[1].pos.x, sim.agvs[1].pos.z];
+    };
+
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, (now - prevTime) / 1000);
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
       prevTime = now;
 
       if (!isVisible) return;
       elapsed += dt;
+      hudTimer += dt;
 
       const s = stateRef.current;
+      const sim = simRef.current;
+      if (!sim) return;
 
-      // 1. Smooth camera preset interpolation
+      // A. Step pure deterministic live factory simulation
+      const externalOverride = s.robotMode !== 'auto' && sim.robotPhase !== 'command-ik-hold';
+      const stepEvents = stepFactorySimulation(sim, dt, {
+        activeFaults: s.activeFaults,
+        externalRobotOverride: externalOverride,
+        externalAngles: s.jointAngles,
+      });
+
+      for (const qa of stepEvents.qaResults) {
+        s.onQaInspect(qa.passed);
+      }
+
+      // Rebuild obstacles & A* path tubes whenever changed
+      const pathSig = `${sim.agvs[0].waypointIndex}:${sim.agvs[0].path.length}|${sim.agvs[1].waypointIndex}:${sim.agvs[1].path.length}|${sim.obstacles.size}`;
+      if (obstaclesDirtyRef.current) {
+        rebuildObstacleMeshes(sim);
+        obstaclesDirtyRef.current = false;
+      }
+      if (pathsDirtyRef.current || pathSig !== lastAgvPathSig) {
+        rebuildAgvPathMeshes(sim);
+        pathsDirtyRef.current = false;
+        lastAgvPathSig = pathSig;
+      }
+
+      // B. Smooth camera preset / focus glide
       if (!camControlRef.current.isUserOrbiting) {
         const alpha = 1 - Math.exp(-5.0 * dt);
         camera.position.lerp(camControlRef.current.targetPos, alpha);
@@ -1042,46 +2160,52 @@ export function FactoryTwinStage3D({
         camera.lookAt(camControlRef.current.currentLook);
       }
 
-      // 2. Drive 6-Axis Robot Kinematics (1:1 analytical mapping with src/engines/kinematics.ts)
-      const a = s.jointAngles;
+      // C. Drive 6-Axis KR-60 Robot Kinematics from Live Closed-Loop IK (or Manual/G-Code)
+      const a = sim.robotAngles;
       j1Group.rotation.y = a.j1 * DEG2RAD;
       j2Group.rotation.z = -a.j2 * DEG2RAD;
       j3Group.rotation.z = -(Math.PI / 2 + a.j3 * DEG2RAD);
       j4Group.rotation.z = -a.j4 * DEG2RAD;
       j5Group.rotation.y = a.j5 * DEG2RAD;
 
-      // Gripper fingers spread 0.025m (closed) -> 0.068m (open)
-      const gripOffset = 0.024 + (a.gripper / 100) * 0.044;
+      const gripOffset = 0.026 + (a.gripper / 100) * 0.044;
       fingerLeft.position.x = -gripOffset;
       fingerRight.position.x = gripOffset;
 
-      // Laser Welding Plasma Arc & Sparks
-      const showWeld = s.isWelding && !s.activeFaults['conveyor-jam'];
+      // Secondary Plasma Weld Arc (Manual Weld Jig / G-Code M03 mode)
+      const showWeld = externalOverride && s.isWelding && !s.activeFaults['conveyor-jam'];
       weldArcGroup.visible = showWeld;
       if (showWeld) {
-        const pulse = 0.8 + 0.45 * Math.sin(elapsed * 42);
-        weldCore.scale.setScalar(pulse);
+        weldCore.scale.setScalar(0.8 + 0.45 * Math.sin(elapsed * 42));
         weldHalo.scale.setScalar(0.95 + 0.35 * Math.cos(elapsed * 29));
-        weldLight.intensity = 3.8 + 2.4 * Math.sin(elapsed * 52);
-        sparkMeshes.forEach((sp, idx) => {
-          const phase = (elapsed * 5.2 + idx * 0.43) % 1;
-          const ang = idx * ((Math.PI * 2) / sparkMeshes.length) + elapsed * 3.1;
-          const rad = 0.05 + phase * 0.24;
-          sp.position.set(
-            Math.cos(ang) * rad,
-            -phase * 0.14,
-            Math.sin(ang) * rad,
-          );
-          sp.rotation.set(ang, phase * 4, ang * 0.5);
-          sp.scale.setScalar(Math.max(0.15, 1 - phase));
-        });
+        weldLight.intensity = 3.8 + 2.2 * Math.sin(elapsed * 52);
       }
 
-      // 3. CNC Spindle #2 Rotor & Andon Status Tower
-      const spindleSpinRate = s.activeFaults['grid-sag'] ? 7.5 : 16.0;
-      spindleRotor.rotation.y += dt * spindleSpinRate;
+      // D. CNC 5-Axis Plunging Spindle, Bearing Vibration Jitter & Andon Tower
+      const isOverheat = s.activeFaults['spindle-overheat'] || s.activeFaults['bearing-crack'];
+      const vibAmp = s.activeFaults['bearing-crack'] ? 0.028 : s.activeFaults['spindle-overheat'] ? 0.012 : 0;
+      const jitterX = vibAmp > 0 ? Math.sin(elapsed * 95) * vibAmp : 0;
+      const jitterZ = vibAmp > 0 ? Math.cos(elapsed * 112) * vibAmp : 0;
 
-      const blinkFast = Math.sin(elapsed * 10) > 0;
+      spindleHeadGroup.position.set(
+        jitterX,
+        1.72 - sim.cncSpindlePlunge01 * 0.24,
+        jitterZ,
+      );
+      spindleRotor.rotation.y += dt * (sim.cncCuttingActive ? 28.0 : 5.5);
+      rotaryTable.rotation.y += dt * (sim.cncCuttingActive ? 2.4 : 0.2);
+
+      // Flickering warm orange-gold CNC cutting arc-flash light & contact core!
+      cncFlashGroup.visible = sim.cncCuttingActive;
+      if (sim.cncCuttingActive) {
+        cncSparkLight.intensity = 5.4 + 3.4 * Math.sin(elapsed * 58) + 1.6 * Math.cos(elapsed * 89);
+        cncFlashCore.scale.setScalar(0.85 + 0.45 * Math.sin(elapsed * 46));
+        cncFlashHalo.scale.setScalar(0.95 + 0.35 * Math.cos(elapsed * 37));
+      } else {
+        cncSparkLight.intensity = Math.max(0, cncSparkLight.intensity - dt * 18);
+      }
+
+      const blinkFast = Math.sin(elapsed * 11) > 0;
       const blinkMed = Math.sin(elapsed * 5) > 0;
       const isCrit = s.telemetry.statusLevel === 'critical';
       const isWarn = s.telemetry.statusLevel === 'warning';
@@ -1090,97 +2214,264 @@ export function FactoryTwinStage3D({
       andonAmberMat.color.setHex(isWarn && blinkMed ? 0xf59e0b : 0x3b2004);
       andonRedMat.color.setHex(isCrit && blinkFast ? 0xef4444 : 0x3f0a0a);
       cncBeaconLight.color.setHex(isCrit ? 0xef4444 : isWarn ? 0xf59e0b : 0x10b981);
-      cncBeaconLight.intensity = isCrit ? (blinkFast ? 3.6 : 0.6) : 1.5;
+      cncBeaconLight.intensity = isCrit ? (blinkFast ? 3.8 : 0.6) : 1.5;
 
-      // 4. Conveyor Belt, Rollers & Optical QA Vision Inspection Arch
-      const beltSpeed = s.telemetry.conveyorSpeedMps;
+      // Safety light curtain subtle pulse
+      curtainPlaneMat.color.setHex(isOverheat || s.activeFaults['conveyor-jam'] ? 0xef4444 : 0x22d3ee);
+      curtainPlaneMat.opacity = 0.055 + 0.03 * Math.sin(elapsed * 4.5);
+
+      // E. Motorized Spinning Rollers, Optical Vision Laser Sheet & Pneumatic Reject Piston
       for (const r of rollerMeshes) {
-        r.rotation.z -= dt * beltSpeed * 4.5;
+        r.rotation.z = -sim.rollerAngleRad;
       }
 
-      const jamActive = s.activeFaults['conveyor-jam'];
-      for (const part of conveyorParts) {
-        if (!jamActive) {
-          part.xPos += dt * beltSpeed * 1.15;
-          if (part.xPos > 4.0) {
-            part.xPos = -4.1;
-            part.inspectedThisPass = false;
-          }
-          // Trigger Optical QA Vision Arch inspection as part crosses qaArchX (1.75)
-          if (!part.inspectedThisPass && part.xPos >= qaArchX) {
-            part.inspectedThisPass = true;
-            qaInspectCounter += 1;
-            const defectRate =
-              s.activeFaults['bearing-crack'] || s.activeFaults['spindle-overheat']
-                ? 4
-                : 14;
-            const passed = qaInspectCounter % defectRate !== 0;
-            qaLastPass = passed;
-            qaFlashTimer = 0.75;
-            s.onQaInspect(passed);
-          }
-        }
-        part.mesh.position.x = part.xPos;
-      }
+      rejectRamGroup.position.z = qaZ + 0.44 - sim.rejectPistonExtension01 * 0.68;
+      const pistonFiring = sim.rejectPistonExtension01 > 0.08;
+      rejectBeaconMat.color.setHex(
+        pistonFiring || (!sim.visionLastPass && sim.visionFlashTimer > 0)
+          ? blinkFast
+            ? 0xef4444
+            : 0xf59e0b
+          : 0x3f0a0a,
+      );
 
-      if (qaFlashTimer > 0) {
-        qaFlashTimer = Math.max(0, qaFlashTimer - dt);
-      }
-
-      if (jamActive) {
+      if (s.activeFaults['conveyor-jam']) {
         qaBeaconMat.color.setHex(blinkFast ? 0xef4444 : 0x7f1d1d);
         laserCurtainMat.color.setHex(0xef4444);
-        laserCurtainMat.opacity = 0.52;
+        laserCurtainMat.opacity = 0.56;
         qaLight.color.setHex(0xef4444);
-      } else if (qaFlashTimer > 0) {
-        const passHex = qaLastPass ? 0x10b981 : 0xef4444;
+      } else if (sim.visionFlashTimer > 0) {
+        const passHex = sim.visionLastPass ? 0x10b981 : 0xef4444;
         qaBeaconMat.color.setHex(passHex);
         laserCurtainMat.color.setHex(passHex);
-        laserCurtainMat.opacity = 0.48;
+        laserCurtainMat.opacity = 0.58;
         qaLight.color.setHex(passHex);
       } else {
         qaBeaconMat.color.setHex(0x10b981);
-        laserCurtainMat.color.setHex(0x22d3ee);
-        laserCurtainMat.opacity = 0.25 + 0.12 * Math.sin(elapsed * 6);
-        qaLight.color.setHex(0x22d3ee);
+        laserCurtainMat.color.setHex(0x10b981);
+        laserCurtainMat.opacity = 0.28 + 0.14 * Math.sin(elapsed * 7);
+        qaLight.color.setHex(0x10b981);
       }
 
-      // 5. Autonomous AGV Smart Forklifts Patrol Loop
-      const agvSpeedScale = s.activeFaults['grid-sag'] || jamActive ? 0.38 : 1.0;
-      const p1 = Math.sin(elapsed * 0.42 * agvSpeedScale);
-      const dir1 = Math.cos(elapsed * 0.42 * agvSpeedScale) >= 0 ? 0 : Math.PI;
-      agv1.agv.position.x = p1 * 3.8;
-      agv1.agv.rotation.y = dir1;
-      agv1.strobeMat.color.setHex(blinkMed ? 0xfbbf24 : 0x92400e);
-
-      const p2 = Math.cos(elapsed * 0.34 * agvSpeedScale + 0.8);
-      const dir2 = -Math.sin(elapsed * 0.34 * agvSpeedScale + 0.8) >= 0 ? 0 : Math.PI;
-      agv2.agv.position.x = p2 * 3.9;
-      agv2.agv.rotation.y = dir2;
-      agv2.strobeMat.color.setHex(!blinkMed ? 0xfbbf24 : 0x92400e);
-
-      // 6. Real-Time Thermal Infrared Overlay (FLIR Ironbow) vs PBR Industrial Studio
+      // F. Sync Live 3D Workpiece Pool (including Raw -> Gleaming Milled Morph + FLIR Heat!)
       const isThermal = s.thermalMode;
-      const spindleT = s.telemetry.spindleTempC;
+      for (let i = 0; i < workpiecePool.length; i += 1) {
+        const slot = workpiecePool[i];
+        const wp = sim.workpieces[i];
+        if (!wp) {
+          slot.root.visible = false;
+          continue;
+        }
+        slot.root.visible = true;
+        slot.root.position.set(wp.pos.x, wp.pos.y, wp.pos.z);
+        slot.root.rotation.set(wp.rotX, wp.rotY, wp.rotZ);
+        slot.rawGroup.visible = !wp.machined;
+        slot.machinedGroup.visible = wp.machined;
+        slot.crackMarker.visible = wp.machined && wp.isDefective;
+
+        if (isThermal) {
+          const hex = temperatureToIronbowHex(wp.tempC);
+          tmpColor.set(hex);
+          slot.rawMat.color.copy(tmpColor);
+          slot.rawMat.emissive.copy(tmpColor);
+          slot.rawMat.emissiveIntensity = wp.tempC > 72 ? 0.95 : 0.36;
+          slot.machinedMat.color.copy(tmpColor);
+          slot.machinedMat.emissive.copy(tmpColor);
+          slot.machinedMat.emissiveIntensity = wp.tempC > 72 ? 1.05 : 0.42;
+        } else {
+          slot.rawMat.color.setHex(0x9aa9be);
+          slot.rawMat.emissive.setHex(0x000000);
+          slot.rawMat.emissiveIntensity = 0;
+          slot.machinedMat.color.setHex(0xe2ecfa);
+          // Freshly milled aerospace bracket has subtle hot-metal sheen right out of CNC!
+          if (wp.tempC > 92) {
+            slot.machinedMat.emissive.setHex(0xff7a18);
+            slot.machinedMat.emissiveIntensity = Math.min(0.6, (wp.tempC - 92) / 55);
+          } else {
+            slot.machinedMat.emissive.setHex(0x000000);
+            slot.machinedMat.emissiveIntensity = 0;
+          }
+        }
+      }
+
+      // G. Update 160 Ballistic Incandescent Spark Streaks BufferGeometry
+      const posAttr = sparkGeo.getAttribute('position') as THREE.BufferAttribute;
+      const colAttr = sparkGeo.getAttribute('color') as THREE.BufferAttribute;
+      const ptPosAttr = sparkPointGeo.getAttribute('position') as THREE.BufferAttribute;
+      const ptColAttr = sparkPointGeo.getAttribute('color') as THREE.BufferAttribute;
+
+      for (let i = 0; i < SPARK_POOL_SIZE; i += 1) {
+        const sp = sim.sparks[i];
+        const vIdx = i * 6;
+        const pIdx = i * 3;
+        if (sp.active) {
+          const life01 = Math.max(0, Math.min(1, sp.life / sp.maxLife));
+          // Extend tail backward along velocity for vivid blazing molten spark streaks
+          const tailX = sp.x - sp.vx * 0.046;
+          const tailY = Math.max(0.02, sp.y - sp.vy * 0.046);
+          const tailZ = sp.z - sp.vz * 0.046;
+
+          sparkPositions[vIdx] = sp.x;
+          sparkPositions[vIdx + 1] = sp.y;
+          sparkPositions[vIdx + 2] = sp.z;
+          sparkPositions[vIdx + 3] = tailX;
+          sparkPositions[vIdx + 4] = tailY;
+          sparkPositions[vIdx + 5] = tailZ;
+
+          // Hot white-gold head -> bright orange tail
+          const r = 1.0;
+          const g = 0.48 + life01 * 0.5;
+          const b = life01 > 0.65 ? (life01 - 0.65) * 2.4 : 0.05;
+
+          sparkColors[vIdx] = r;
+          sparkColors[vIdx + 1] = g;
+          sparkColors[vIdx + 2] = b;
+          sparkColors[vIdx + 3] = r * 0.9;
+          sparkColors[vIdx + 4] = g * 0.45;
+          sparkColors[vIdx + 5] = 0.02;
+
+          sparkPointPos[pIdx] = sp.x;
+          sparkPointPos[pIdx + 1] = sp.y;
+          sparkPointPos[pIdx + 2] = sp.z;
+          sparkPointColors[pIdx] = r;
+          sparkPointColors[pIdx + 1] = g;
+          sparkPointColors[pIdx + 2] = b;
+        } else {
+          sparkPositions[vIdx] = 0;
+          sparkPositions[vIdx + 1] = -10;
+          sparkPositions[vIdx + 2] = 0;
+          sparkPositions[vIdx + 3] = 0;
+          sparkPositions[vIdx + 4] = -10;
+          sparkPositions[vIdx + 5] = 0;
+          sparkPointPos[pIdx] = 0;
+          sparkPointPos[pIdx + 1] = -10;
+          sparkPointPos[pIdx + 2] = 0;
+        }
+      }
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      ptPosAttr.needsUpdate = true;
+      ptColAttr.needsUpdate = true;
+
+      // H. Update Overheat Dark Smoke Plume BufferGeometry
+      let anySmoke = false;
+      const smkAttr = smokeGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < SMOKE_POOL_SIZE; i += 1) {
+        const sm = sim.smoke[i];
+        const pIdx = i * 3;
+        if (sm.active) {
+          anySmoke = true;
+          smokePositions[pIdx] = sm.x;
+          smokePositions[pIdx + 1] = sm.y;
+          smokePositions[pIdx + 2] = sm.z;
+        } else {
+          smokePositions[pIdx] = 0;
+          smokePositions[pIdx + 1] = -10;
+          smokePositions[pIdx + 2] = 0;
+        }
+      }
+      smokePoints.visible = anySmoke;
+      if (anySmoke) {
+        smkAttr.needsUpdate = true;
+        smokeMat.color.setHex(isThermal ? 0xf97316 : 0x263142);
+      }
+
+      // I. Drive Both Autonomous AGVs Along Live A* Paths
+      agv1Mesh.agv.position.set(sim.agvs[0].pos.x, 0, sim.agvs[0].pos.z);
+      agv1Mesh.agv.rotation.y = sim.agvs[0].yawRad;
+      agv1Mesh.strobeMat.color.setHex(
+        sim.agvs[0].status === 'blocked'
+          ? blinkFast
+            ? 0xef4444
+            : 0x7f1d1d
+          : blinkMed
+            ? 0xfbbf24
+            : 0x92400e,
+      );
+      agv1Mesh.lidarRing.rotation.z = elapsed * 4.5;
+
+      agv2Mesh.agv.position.set(sim.agvs[1].pos.x, 0, sim.agvs[1].pos.z);
+      agv2Mesh.agv.rotation.y = sim.agvs[1].yawRad;
+      agv2Mesh.strobeMat.color.setHex(
+        sim.agvs[1].status === 'blocked'
+          ? blinkFast
+            ? 0xef4444
+            : 0x7f1d1d
+          : !blinkMed
+            ? 0xfbbf24
+            : 0x92400e,
+      );
+      agv2Mesh.lidarRing.rotation.z = -elapsed * 4.5;
+
+      // J. Interactive Hover / Selected Machine Rings + Robot IK Envelope & Target Reticle
+      if (localHoveredMachine && s.floorMode === 'inspect') {
+        const [hx, hz] = getMachineFloorCenter(localHoveredMachine, sim);
+        const rad = MACHINE_FOCUS_VIEWS[localHoveredMachine].radius;
+        hoverRing.position.set(hx, 0.028, hz);
+        hoverRing.scale.setScalar(rad * (1 + 0.05 * Math.sin(elapsed * 7)));
+        hoverRing.visible = true;
+      } else {
+        hoverRing.visible = false;
+      }
+
+      if (s.selectedMachine) {
+        const [sx, sz] = getMachineFloorCenter(s.selectedMachine, sim);
+        const rad = MACHINE_FOCUS_VIEWS[s.selectedMachine].radius;
+        selectedRing.position.set(sx, 0.032, sz);
+        selectedRing.scale.setScalar(rad * (1.06 + 0.04 * Math.cos(elapsed * 5)));
+        selectedRing.visible = true;
+      } else {
+        selectedRing.visible = false;
+      }
+
+      ikEnvelopeGroup.visible = s.floorMode === 'command-ik';
+      if (sim.commandIkTarget) {
+        reticleGroup.visible = true;
+        reticleGroup.position.set(
+          sim.commandIkTarget.worldPos.x,
+          sim.commandIkTarget.worldPos.y,
+          sim.commandIkTarget.worldPos.z,
+        );
+        reticleRingA.rotation.y = elapsed * 2.8;
+        reticleRingA.rotation.x = elapsed * 1.4;
+        reticleRingB.rotation.z = -elapsed * 2.2;
+        reticleSphereMat.color.setHex(sim.commandIkTarget.reachable ? 0x22d3ee : 0xf59e0b);
+      } else {
+        reticleGroup.visible = false;
+      }
+
+      // K. Real-Time FLIR Ironbow Thermal Overlay vs Studio PBR Mode
+      const spindleT = Math.max(
+        s.telemetry.spindleTempC,
+        sim.cncCuttingActive ? 116 : 62,
+      );
       const bearingT = s.telemetry.bearingTempC;
-      const weldT = showWeld ? 128 : 66;
+      const weldT = showWeld || sim.cncCuttingActive ? 130 : 68;
+
+      for (const vm of volumetricMats) {
+        vm.opacity = isThermal ? 0.0 : 0.042;
+      }
 
       for (const item of trackedMaterials) {
         if (isThermal) {
-          let zoneTempC = 32;
-          if (item.zone === 'cold') zoneTempC = 30;
-          else if (item.zone === 'conveyor') zoneTempC = jamActive ? 74 : 44;
-          else if (item.zone === 'agv') zoneTempC = 51;
-          else if (item.zone === 'warm-servo') zoneTempC = 58 + (s.activeFaults['grid-sag'] ? 16 : 0);
-          else if (item.zone === 'bearing-joint') zoneTempC = bearingT + (s.activeFaults['bearing-crack'] ? 32 : 8);
-          else if (item.zone === 'spindle-core') zoneTempC = spindleT;
-          else if (item.zone === 'weld-tip') zoneTempC = weldT;
+          let zoneTempC = 30;
+          if (item.zone === 'cold') zoneTempC = 29;
+          else if (item.zone === 'conveyor') zoneTempC = s.activeFaults['conveyor-jam'] ? 74 : 42;
+          else if (item.zone === 'agv') zoneTempC = 52;
+          else if (item.zone === 'warm-servo') zoneTempC = 62 + (s.activeFaults['grid-sag'] ? 16 : 0);
+          else if (item.zone === 'bearing-joint') {
+            zoneTempC = bearingT + (s.activeFaults['bearing-crack'] ? 44 : 10);
+          } else if (item.zone === 'spindle-core') {
+            zoneTempC = spindleT + (s.activeFaults['spindle-overheat'] ? 22 : 0);
+          } else if (item.zone === 'weld-tip') {
+            zoneTempC = weldT;
+          }
 
           const hex = temperatureToIronbowHex(zoneTempC);
           tmpColor.set(hex);
           item.mat.color.copy(tmpColor);
           item.mat.emissive.copy(tmpColor);
-          item.mat.emissiveIntensity = zoneTempC > 75 ? 0.92 : 0.42;
+          item.mat.emissiveIntensity = zoneTempC > 75 ? 0.96 : 0.42;
           item.mat.metalness = 0.08;
           item.mat.roughness = 0.78;
         } else {
@@ -1190,14 +2481,28 @@ export function FactoryTwinStage3D({
           item.mat.metalness = item.baseMetalness;
           item.mat.roughness = item.baseRoughness;
 
-          // Subtle physical fault heat glow even in PBR studio mode
-          if (item.zone === 'spindle-core' && s.activeFaults['spindle-overheat']) {
-            item.mat.emissive.setHex(0xef4444);
-            item.mat.emissiveIntensity = 0.85 + 0.4 * Math.sin(elapsed * 8);
+          if (item.zone === 'spindle-core' && (s.activeFaults['spindle-overheat'] || sim.cncCuttingActive)) {
+            item.mat.emissive.setHex(s.activeFaults['spindle-overheat'] ? 0xef4444 : 0xf97316);
+            item.mat.emissiveIntensity = s.activeFaults['spindle-overheat']
+              ? 1.05 + 0.45 * Math.sin(elapsed * 10)
+              : 0.45 + 0.25 * Math.sin(elapsed * 18);
           } else if (item.zone === 'bearing-joint' && s.activeFaults['bearing-crack']) {
             item.mat.emissive.setHex(0xef4444);
-            item.mat.emissiveIntensity = 1.15 + 0.5 * Math.sin(elapsed * 12);
+            item.mat.emissiveIntensity = 1.25 + 0.55 * Math.sin(elapsed * 14);
           }
+        }
+      }
+
+      // L. Throttled HUD & Robot Angle Sync (~8 Hz -> zero React stutter)
+      if (hudTimer >= 0.125) {
+        hudTimer = 0;
+        syncHudNow();
+        if (!externalOverride && s.onLiveRobotSync) {
+          s.onLiveRobotSync({
+            angles: { ...sim.robotAngles },
+            robotPhase: sim.robotPhase,
+            cncCuttingActive: sim.cncCuttingActive,
+          });
         }
       }
 
@@ -1217,7 +2522,7 @@ export function FactoryTwinStage3D({
       renderer.domElement.removeEventListener('wheel', onWheel);
 
       scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Points) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) {
             obj.material.forEach((m) => m.dispose());
@@ -1227,6 +2532,8 @@ export function FactoryTwinStage3D({
         }
       });
       bannerTex.dispose();
+      hazardTex.dispose();
+      smokeTex.dispose();
       if (floorTexRef.current) {
         floorTexRef.current.dispose();
       }
@@ -1236,14 +2543,31 @@ export function FactoryTwinStage3D({
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [focusCameraOnMachine, syncHudNow]);
 
   if (webglFailed) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center bg-[var(--surface)] p-6 text-center">
         <svg viewBox="0 0 320 180" className="mb-3 h-40 w-72 text-[var(--cyan-bright)]">
-          <rect x="8" y="8" width="304" height="164" rx="8" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeDasharray="6 4" />
-          <path d="M90 140 V102 L146 62 L212 78 L234 94" fill="none" stroke="#f59e0b" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+          <rect
+            x="8"
+            y="8"
+            width="304"
+            height="164"
+            rx="8"
+            fill="none"
+            stroke="currentColor"
+            strokeOpacity="0.35"
+            strokeDasharray="6 4"
+          />
+          <path
+            d="M90 140 V102 L146 62 L212 78 L234 94"
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth="6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
           <circle cx="90" cy="102" r="7" fill="currentColor" />
           <circle cx="146" cy="62" r="7" fill="currentColor" />
           <circle cx="212" cy="78" r="6" fill="currentColor" />
@@ -1257,12 +2581,212 @@ export function FactoryTwinStage3D({
   }
 
   return (
-    <div
-      ref={containerRef}
-      data-testid="factory-3d-stage"
-      className="h-full w-full cursor-grab active:cursor-grabbing select-none"
-      aria-label="AeroForge 3D Smart Factory Interactive Viewport"
-    />
+    <div className="relative h-full w-full overflow-hidden">
+      {/* Primary 60fps Interactive Three.js WebGL Stage */}
+      <div
+        ref={containerRef}
+        data-testid="factory-3d-stage"
+        className="h-full w-full select-none"
+        aria-label="AeroForge 3D Smart Factory Interactive Viewport"
+      />
+
+      {/* TOP 3-MODE DIRECT INTERACTIVE FLOOR TOOLBAR */}
+      <div
+        data-testid="interactive-floor-toolbar"
+        className="absolute left-2.5 right-2.5 top-2 z-20 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none"
+      >
+        <div
+          className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-[5px] border border-[#38bdf8]/40 bg-[#060f1e]/90 p-1 backdrop-blur-md shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
+          role="group"
+          aria-label="3D Factory Floor Interactive Modes"
+        >
+          <button
+            type="button"
+            data-testid="floor-mode-inspect"
+            aria-pressed={floorMode === 'inspect'}
+            onClick={() => handleModeSwitch('inspect')}
+            className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer ${
+              floorMode === 'inspect'
+                ? 'bg-[#0ea5e9] text-[#04101f]'
+                : 'text-[#cbd5e1] hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-3 w-3" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+            </svg>
+            <span>{lang === 'vi' ? 'Soi Máy 3D' : 'Inspect Machine'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="floor-mode-obstacle"
+            aria-pressed={floorMode === 'obstacle'}
+            onClick={() => handleModeSwitch('obstacle')}
+            className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer ${
+              floorMode === 'obstacle'
+                ? 'bg-[#f59e0b] text-[#140a00]'
+                : 'text-[#cbd5e1] hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-3 w-3" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="1" />
+              <path d="M3 13L13 3M7 13L13 7M3 9L9 3" />
+            </svg>
+            <span>{lang === 'vi' ? 'Thả Vật Cản A*' : 'Drop AGV Obstacle'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="floor-mode-command-ik"
+            aria-pressed={floorMode === 'command-ik'}
+            onClick={() => handleModeSwitch('command-ik')}
+            className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer ${
+              floorMode === 'command-ik'
+                ? 'bg-[#10b981] text-[#03140e]'
+                : 'text-[#cbd5e1] hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-3 w-3" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5" />
+              <path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" strokeLinecap="square" />
+            </svg>
+            <span>{lang === 'vi' ? 'Lệnh Robot 3D' : 'Command Robot 3D'}</span>
+          </button>
+
+          {/* Persistent 1-Click Defect Injection Action */}
+          <span className="mx-0.5 hidden h-4 w-px bg-white/15 sm:inline-block" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="stage-inject-defect-btn"
+            onClick={handleInjectDefect}
+            className="inline-flex items-center gap-1 rounded-[3px] border border-[#ef4444]/65 bg-[#ef4444]/20 px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase text-[#fca5a5] transition-colors hover:bg-[#dc2626] hover:text-white cursor-pointer"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3 w-3" aria-hidden="true">
+              <path d="M8 2.2L14 13H2L8 2.2Z" strokeLinejoin="round" />
+              <path d="M8 6.5v3M8 11.2h.01" strokeLinecap="round" />
+            </svg>
+            <span className="hidden sm:inline">
+              {lang === 'vi' ? 'Bơm Phôi Lỗi' : 'Inject Defective Part'}
+            </span>
+            <span className="sm:hidden">{lang === 'vi' ? 'Phôi Lỗi' : 'Defect'}</span>
+          </button>
+        </div>
+
+        {/* Mode-Specific Instant Controls Pill */}
+        {floorMode === 'obstacle' && (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-[5px] border border-[#f59e0b]/60 bg-[#0d111a]/92 p-1 font-mono-tech text-[9.5px] backdrop-blur-md">
+            <button
+              type="button"
+              data-testid="drop-maze-preset-btn"
+              onClick={handleDropMazePreset}
+              className="rounded-[3px] bg-[#f59e0b] px-2 py-1 font-bold uppercase text-[#140a00] hover:bg-[#fbbf24] cursor-pointer"
+            >
+              {lang === 'vi' ? 'Thả Mê Cung Mẫu' : 'Drop Maze Preset'}
+            </button>
+            <button
+              type="button"
+              data-testid="clear-obstacles-btn"
+              onClick={handleClearObstacles}
+              className="rounded-[3px] border border-white/20 bg-white/5 px-2 py-1 font-bold uppercase text-[#e2e8f0] hover:border-white/50 hover:text-white cursor-pointer"
+            >
+              {lang === 'vi' ? 'Xóa Vật Cản' : 'Clear Obstacles'}
+            </button>
+          </div>
+        )}
+
+        {floorMode === 'command-ik' && (
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-[5px] border border-[#10b981]/60 bg-[#06131c]/92 p-1 font-mono-tech text-[9.5px] backdrop-blur-md">
+            <span className="px-1.5 text-[#a7f3d0]">
+              {lang === 'vi' ? 'Click trong vùng trụ để chạm đích IK' : 'Click workspace to move KR-60'}
+            </span>
+            <button
+              type="button"
+              data-testid="resume-auto-cycle-btn"
+              onClick={handleResumeAutoCycle}
+              className="rounded-[3px] bg-[#10b981] px-2 py-1 font-bold uppercase text-[#03140e] hover:bg-[#34d399] cursor-pointer"
+            >
+              {lang === 'vi' ? 'Chạy Lại Chu Trình' : 'Resume Auto Cycle'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* TOP-RIGHT AI OPTICAL VISION INSPECTOR PIP HUD */}
+      <VisionInspectorPip
+        frame={hud.visionFrame}
+        lang={lang}
+        passedCount={hud.passedCount}
+        rejectedCount={hud.rejectedCount}
+        onInjectDefect={handleInjectDefect}
+      />
+
+      {/* FLOATING MACHINE TELEMETRY OVERLAY (When a 3D Machine is Clicked) */}
+      {selectedMachine && (
+        <MachineTelemetryOverlay
+          machineId={selectedMachine}
+          lang={lang}
+          telemetry={telemetry}
+          activeFaults={activeFaults}
+          thermalMode={thermalMode}
+          cncSpindleRpm={hud.cncSpindleRpm}
+          cncCuttingActive={hud.cncCuttingActive}
+          robotPhase={hud.robotPhase}
+          agvs={hud.agvs}
+          obstacleCount={hud.obstacleCount}
+          scrapBinCount={hud.scrapBinCount}
+          onClose={() => setSelectedMachine(null)}
+          onInjectBearingOverheat={handleInjectBearingOverheat}
+          onExecuteAiRecovery={handleExecuteAiRecovery}
+          onInjectDefectivePart={handleInjectDefect}
+          onToggleThermal={onToggleThermal}
+          onDropMazePreset={handleDropMazePreset}
+          onResetOverview={handleResetOverview}
+        />
+      )}
+
+      {/* LIVE A* PATHFINDING STATS BAR (Cleanly hidden in Command Robot 3D mode to avoid pill collision) */}
+      {(floorMode === 'obstacle' || (floorMode === 'inspect' && hud.obstacleCount > 0)) && (
+        <div
+          data-testid="astar-stats-badge"
+          className="pointer-events-none absolute bottom-8 left-1/2 z-20 -translate-x-1/2 rounded-[4px] border border-[#22d3ee]/55 bg-[#050d1a]/92 px-3 py-1 font-mono-tech text-[9.5px] font-bold text-[#e2e8f0] backdrop-blur-md whitespace-nowrap"
+        >
+          <span className="text-[#fbbf24]">Obstacles: {hud.obstacleCount}</span>
+          <span className="mx-1.5 text-white/30">|</span>
+          <span className="text-[#38bdf8]">A* Nodes: {hud.lastNodesExplored}</span>
+          <span className="mx-1.5 text-white/30">|</span>
+          <span className="text-[#a3e635]">Replan: {hud.lastReplanMs.toFixed(2)}ms</span>
+          <span className="mx-1.5 text-white/30">|</span>
+          <span className="text-[#34d399]">Collisions: {hud.agvCollisions}</span>
+        </div>
+      )}
+
+      {/* WORKSPACE ENVELOPE WARNING / TARGET RETICLE TELEMETRY (Command Robot 3D Mode) */}
+      {floorMode === 'command-ik' && hud.commandIkTarget && (
+        <div
+          data-testid="ik-command-status-pill"
+          className={`pointer-events-none absolute bottom-8 left-1/2 z-20 -translate-x-1/2 rounded-[4px] border px-3 py-1 font-mono-tech text-[9.5px] font-bold backdrop-blur-md whitespace-nowrap ${
+            hud.commandIkTarget.reachable
+              ? 'border-[#10b981]/75 bg-[#051a14]/92 text-[#6ee7b7]'
+              : 'border-[#f59e0b]/85 bg-[#1f1304]/94 text-[#fde68a]'
+          }`}
+        >
+          {hud.commandIkTarget.reachable
+            ? `IK LOCKED [${Math.round(hud.commandIkTarget.targetMm.x)}, ${Math.round(hud.commandIkTarget.targetMm.y)}, ${Math.round(hud.commandIkTarget.targetMm.z)}] mm · REACH ${hud.commandIkTarget.distanceMm} mm`
+            : `ENVELOPE LIMIT WARNING · TARGET ${hud.commandIkTarget.distanceMm} mm > MAX ${hud.commandIkTarget.maxReachMm} mm (CLAMPED)`}
+        </div>
+      )}
+
+      {/* HOVER MACHINE CALLOUT TOOLTIP (Inspect Mode) */}
+      {floorMode === 'inspect' && hoveredMachine && !selectedMachine && (
+        <div className="pointer-events-none absolute bottom-8 left-1/2 z-20 -translate-x-1/2 rounded-[4px] border border-[#38bdf8]/70 bg-[#061121]/92 px-3 py-1 font-mono-tech text-[9.5px] font-bold uppercase tracking-wider text-[#bae6fd] backdrop-blur-md whitespace-nowrap">
+          {lang === 'vi' ? 'CLICK ĐỂ SOI: ' : 'CLICK TO INSPECT: '}
+          {lang === 'vi'
+            ? MACHINE_FOCUS_VIEWS[hoveredMachine].labelVi
+            : MACHINE_FOCUS_VIEWS[hoveredMachine].labelEn}
+        </div>
+      )}
+    </div>
   );
 }
 

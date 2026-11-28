@@ -25,7 +25,8 @@ export default defineConfig({
             !id.includes('vietQr') &&
             !id.includes('spcQualityEngine') &&
             !id.includes('lineBalancingEngine') &&
-            !id.includes('reliabilityEnergyEngine')
+            !id.includes('reliabilityEnergyEngine') &&
+            !id.includes('factoryLiveSimulation')
           ) {
             return 'engines';
           }
