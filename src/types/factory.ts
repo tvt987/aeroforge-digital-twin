@@ -450,3 +450,143 @@ export interface LineBalancingResult {
   stations: LineStationMetric[];
   recommendation: LineBalanceRecommendation;
 }
+
+// ============================================================================
+// v4.0 — WEIBULL ASSET SURVIVAL PM ANALYZER & ISO 50001 BESS DISPATCH STUDIO
+// ============================================================================
+
+export type WeibullAssetId =
+  | 'cnc-spindle-bearing'
+  | 'robot-harmonic-drive'
+  | 'hydraulic-servo-press'
+  | 'optical-qa-laser';
+
+export type WeibullPmActionStatus = 'NOMINAL' | 'SCHEDULE_WINDOW' | 'OVERDUE_PM';
+
+export interface WeibullAssetPreset {
+  id: WeibullAssetId;
+  code: string;
+  nameEn: string;
+  nameVi: string;
+  componentSpecEn: string;
+  componentSpecVi: string;
+  operatingHours: number;
+  betaShape: number; // 1.0..4.0 wear-out shape parameter
+  etaScaleHours: number; // characteristic life (hours)
+  mttrHours: number; // mean time to repair on unplanned breakdown
+  plannedPmHours: number;
+  unplannedDowntimeCostPerHrUsd: number;
+  plannedPmCostUsd: number;
+}
+
+export interface WeibullMaintenanceInput {
+  assetId: WeibullAssetId;
+  operatingHours: number;
+  betaShape: number;
+  etaScaleHours: number;
+  mttrHours: number;
+  unplannedDowntimeCostPerHrUsd: number;
+  plannedPmCostUsd: number;
+  annualOperatingHours?: number; // default 6,240 hrs/yr (3-shift x 260 days)
+  usdExchangeRateVnd?: number; // default 25,400
+}
+
+export interface WeibullDualCurvePoint {
+  hours: number;
+  survivalPct: number; // R(t) * 100 [0..100]
+  hazardRatePer1000Hrs: number; // h(t) * 1000
+  expectedCostPerHrUsd: number; // C(t) age-replacement cost per operating hour
+}
+
+export interface WeibullMaintenanceResult {
+  assetId: WeibullAssetId;
+  operatingHours: number;
+  betaShape: number;
+  etaScaleHours: number;
+  mttrHours: number;
+  unplannedFailureCostUsd: number;
+  plannedPmCostUsd: number;
+  reliabilityPct: number; // R(t) * 100
+  cumulativeFailurePct: number; // (1 - R(t)) * 100
+  hazardRatePerHr: number; // h(t)
+  hazardRatePer1000Hrs: number; // h(t) * 1000
+  mtbfHours: number; // eta * Gamma(1 + 1/beta)
+  medianRulHours: number; // conditional median RUL given survival to t
+  optimalPmIntervalHours: number; // t* minimizing C(T)
+  hoursUntilOptimalPm: number; // t* - operatingHours (negative if overdue)
+  optimalCostPerHrUsd: number; // C(t*)
+  reactiveCostPerHrUsd: number; // C_f / MTBF
+  currentAgeCostPerHrUsd: number; // C(operatingHours)
+  pmOptimizationBeneficial: boolean;
+  pmActionStatus: WeibullPmActionStatus;
+  avoidedDowntimeHoursPerYear: number;
+  annualAvoidedDowntimeSavingsUsd: number;
+  annualAvoidedDowntimeSavingsVnd: number;
+  curve: WeibullDualCurvePoint[];
+}
+
+export type Iso50001TariffTier = 'off-peak' | 'normal' | 'super-peak';
+
+export interface Iso50001BessInput {
+  factoryPeakLoadKw: number; // 200..2,000 kW
+  rooftopSolarKwp: number; // 0..1,000 kWp
+  bessCapacityKwh: number; // 0..2,000 kWh
+  roundTripEfficiencyPct: number; // 85..95%
+}
+
+export interface Iso50001HourlyPoint {
+  hour: number;
+  tariffTier: Iso50001TariffTier;
+  tariffVndPerKwh: number;
+  factoryLoadKw: number;
+  solarGenKw: number;
+  solarSelfConsumedKw: number;
+  solarCurtailedKw: number;
+  bessChargeKw: number; // >= 0 AC power into BESS
+  bessDischargeKw: number; // >= 0 AC power out of BESS to factory
+  bessLossKw: number; // >= 0 conversion loss
+  netGridImportKw: number; // >= 0 EVN grid purchase
+  socStartPct: number; // [10..100] when BESS > 0
+  socEndPct: number; // [10..100] when BESS > 0
+  baselineCostVnd: number;
+  optimizedCostVnd: number;
+}
+
+export interface Iso50001BessResult {
+  factoryPeakLoadKw: number;
+  rooftopSolarKwp: number;
+  bessCapacityKwh: number;
+  roundTripEfficiencyPct: number;
+  hourly: Iso50001HourlyPoint[];
+  dailyLoadKwh: number;
+  dailySolarGenKwh: number;
+  dailySolarConsumedKwh: number;
+  dailySolarCurtailedKwh: number;
+  dailyGridImportKwh: number;
+  dailyBessChargedKwh: number;
+  dailyBessDischargedKwh: number;
+  dailyBessLossesKwh: number;
+  deltaStoredEnergyKwh: number;
+  energyBalanceResidualKwh: number;
+  minSocPct: number;
+  maxSocPct: number;
+  baselinePeakDemandKw: number;
+  optimizedPeakDemandKw: number;
+  peakDemandShavingKw: number;
+  superPeakBaselineKw: number;
+  superPeakOptimizedKw: number;
+  superPeakShavingKw: number;
+  superPeakEnergyShavedPct: number;
+  monthlyBaselineCostVnd: number;
+  monthlyOptimizedCostVnd: number;
+  monthlySavingsVnd: number;
+  monthlySavingsPct: number;
+  annualSavingsVnd: number;
+  annualSavingsUsd: number;
+  annualScope2Co2AvoidedTonnes: number;
+  solarCapexVnd: number;
+  bessCapexVnd: number;
+  totalCapexVnd: number;
+  bessCapexPaybackYears: number;
+  totalMicrogridPaybackYears: number;
+}

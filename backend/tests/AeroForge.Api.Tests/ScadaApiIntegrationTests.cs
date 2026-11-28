@@ -30,7 +30,7 @@ public sealed class ScadaApiIntegrationTests : IClassFixture<WebApplicationFacto
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         Assert.Equal("healthy", doc.RootElement.GetProperty("status").GetString());
         Assert.Equal("AeroForge.Api", doc.RootElement.GetProperty("service").GetString());
-        Assert.Equal("3.0.0", doc.RootElement.GetProperty("version").GetString());
+        Assert.Equal("4.0.0", doc.RootElement.GetProperty("version").GetString());
     }
 
     [Fact]

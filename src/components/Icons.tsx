@@ -295,3 +295,13 @@ export function FactoryBalanceIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function BatteryReliabilityIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <rect x="2" y="6" width="17" height="12" rx="1.5" />
+      <path d="M19 10h2.5v4H19" />
+      <path d="M5 14l3-4 2.5 3 3-5 2.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

@@ -24,7 +24,8 @@ export default defineConfig({
             (id.includes('/src/engines/') || id.includes('\\src\\engines\\')) &&
             !id.includes('vietQr') &&
             !id.includes('spcQualityEngine') &&
-            !id.includes('lineBalancingEngine')
+            !id.includes('lineBalancingEngine') &&
+            !id.includes('reliabilityEnergyEngine')
           ) {
             return 'engines';
           }

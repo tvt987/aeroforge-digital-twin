@@ -4,6 +4,7 @@ using AeroForge.Domain.Diagnostics;
 using AeroForge.Domain.Energy;
 using AeroForge.Domain.Factory;
 using AeroForge.Domain.Quality;
+using AeroForge.Domain.Reliability;
 using AeroForge.Domain.Sequencer;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -15,6 +16,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 
 builder.Services.AddProblemDetails();
+builder.Services.AddSingleton<IIso50001BessOptimizerService, Iso50001BessOptimizerService>();
+builder.Services.AddSingleton<IWeibullReliabilityService, WeibullReliabilityService>();
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AeroForgeClient", policy =>
@@ -33,7 +36,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "healthy",
     service = "AeroForge.Api",
-    version = "3.0.0",
+    version = "4.0.0",
     runtime = $".NET {Environment.Version.Major}.{Environment.Version.Minor}",
     protocol = "OPC-UA / REST SCADA v1",
     timestampUtc = DateTimeOffset.UtcNow
@@ -277,6 +280,140 @@ v1.MapPost("/factory/line-balance", (LineBalanceRequest? request) =>
 })
 .WithName("AnalyzeFactoryLineBalance")
 .Produces<LineBalanceResponse>(StatusCodes.Status200OK)
+.ProducesProblem(StatusCodes.Status400BadRequest);
+
+static IResult? ValidateWeibullRequest(WeibullMaintenanceRequest request)
+{
+    if (!double.IsFinite(request.OperatingHours) || request.OperatingHours < 0 || request.OperatingHours > 50_000)
+    {
+        return Results.Problem(
+            title: "Operating hours out of range",
+            detail: "OperatingHours must be between 0 and 50,000 hours.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.BetaShape) || request.BetaShape < 1.0 || request.BetaShape > 4.0)
+    {
+        return Results.Problem(
+            title: "Weibull shape parameter out of range",
+            detail: "BetaShape must be between 1.0 and 4.0.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.EtaScaleHours) || request.EtaScaleHours < 500 || request.EtaScaleHours > 50_000)
+    {
+        return Results.Problem(
+            title: "Characteristic life eta out of range",
+            detail: "EtaScaleHours must be between 500 and 50,000 hours.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.MttrHours) || request.MttrHours < 0.5 || request.MttrHours > 72)
+    {
+        return Results.Problem(
+            title: "MTTR out of range",
+            detail: "MttrHours must be between 0.5 and 72 hours.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.UnplannedDowntimeCostPerHrUsd) || request.UnplannedDowntimeCostPerHrUsd < 100 || request.UnplannedDowntimeCostPerHrUsd > 25_000)
+    {
+        return Results.Problem(
+            title: "Unplanned downtime cost out of range",
+            detail: "UnplannedDowntimeCostPerHrUsd must be between $100 and $25,000/hr.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.PlannedPmCostUsd) || request.PlannedPmCostUsd < 100 || request.PlannedPmCostUsd > 50_000)
+    {
+        return Results.Problem(
+            title: "Planned PM cost out of range",
+            detail: "PlannedPmCostUsd must be between $100 and $50,000.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    return null;
+}
+
+v1.MapPost("/energy/bess-optimize", (Iso50001BessOptimizeRequest? request, IIso50001BessOptimizerService optimizer) =>
+{
+    if (request is null)
+    {
+        return Results.Problem(
+            title: "Invalid ISO 50001 BESS optimization payload",
+            detail: "Iso50001BessOptimizeRequest body is required.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.FactoryPeakLoadKw) || request.FactoryPeakLoadKw < 200 || request.FactoryPeakLoadKw > 2_000)
+    {
+        return Results.Problem(
+            title: "Factory peak load out of range",
+            detail: "FactoryPeakLoadKw must be between 200 and 2,000 kW.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.RooftopSolarKwp) || request.RooftopSolarKwp < 0 || request.RooftopSolarKwp > 1_000)
+    {
+        return Results.Problem(
+            title: "Rooftop solar capacity out of range",
+            detail: "RooftopSolarKwp must be between 0 and 1,000 kWp.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.BessCapacityKwh) || request.BessCapacityKwh < 0 || request.BessCapacityKwh > 2_000)
+    {
+        return Results.Problem(
+            title: "BESS storage capacity out of range",
+            detail: "BessCapacityKwh must be between 0 and 2,000 kWh.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (!double.IsFinite(request.RoundTripEfficiencyPct) || request.RoundTripEfficiencyPct < 85 || request.RoundTripEfficiencyPct > 95)
+    {
+        return Results.Problem(
+            title: "Round-trip efficiency out of range",
+            detail: "RoundTripEfficiencyPct must be between 85% and 95%.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (request.AssetReliability is not null)
+    {
+        var weibullProblem = ValidateWeibullRequest(request.AssetReliability);
+        if (weibullProblem is not null)
+        {
+            return weibullProblem;
+        }
+    }
+
+    var response = optimizer.Optimize(request);
+    return Results.Ok(response);
+})
+.WithName("OptimizeIso50001Bess")
+.Produces<Iso50001BessOptimizeResponse>(StatusCodes.Status200OK)
+.ProducesProblem(StatusCodes.Status400BadRequest);
+
+v1.MapPost("/reliability/weibull-pm", (WeibullMaintenanceRequest? request, IWeibullReliabilityService reliability) =>
+{
+    if (request is null)
+    {
+        return Results.Problem(
+            title: "Invalid Weibull reliability payload",
+            detail: "WeibullMaintenanceRequest body is required.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    var validationProblem = ValidateWeibullRequest(request);
+    if (validationProblem is not null)
+    {
+        return validationProblem;
+    }
+
+    var response = reliability.Analyze(request);
+    return Results.Ok(response);
+})
+.WithName("AnalyzeWeibullMaintenance")
+.Produces<WeibullMaintenanceResponse>(StatusCodes.Status200OK)
 .ProducesProblem(StatusCodes.Status400BadRequest);
 
 app.Run();

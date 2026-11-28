@@ -27,6 +27,7 @@ import {
 } from './engines/kinematics';
 import {
   AeroForgeLogoIcon,
+  BatteryReliabilityIcon,
   CameraIcon,
   CodeTerminalIcon,
   CpuNodeIcon,
@@ -68,6 +69,7 @@ const PredictiveMaintenanceLab = lazy(() => import('./components/PredictiveMaint
 const EnergyCarbonPanel = lazy(() => import('./components/EnergyCarbonPanel'));
 const SpcQualityLab = lazy(() => import('./components/SpcQualityLab'));
 const LineBalancingPanel = lazy(() => import('./components/LineBalancingPanel'));
+const ReliabilityEnergyLab = lazy(() => import('./components/ReliabilityEnergyLab'));
 const EnterpriseLicenseModal = lazy(() => import('./components/EnterpriseLicenseModal'));
 const ShiftPrintDossier = lazy(() => import('./components/ShiftPrintDossier'));
 
@@ -77,7 +79,8 @@ type ScadaModuleId =
   | 'predictive-lab'
   | 'evn-energy'
   | 'spc-quality'
-  | 'line-balancing';
+  | 'line-balancing'
+  | 'reliability-energy';
 
 function ModuleChunkFallback({ label }: { label: string }) {
   return (
@@ -127,7 +130,7 @@ export function App() {
   // Enterprise License Modal (MBBank VietQR 29.9M VND)
   const [licenseModalOpen, setLicenseModalOpen] = useState<boolean>(false);
 
-  // Live v3.0 Left-Rail telemetry summaries from lazy SPC & TOC modules
+  // Live v3.0/v4.0 Left-Rail telemetry summaries from lazy SPC, TOC & RUL/BESS modules
   const [spcSummary, setSpcSummary] = useState<{
     cpk: number;
     inControl: boolean;
@@ -138,6 +141,12 @@ export function App() {
     taktCompliant: boolean;
     bottleneckCode: string;
   }>({ lbePct: 59.2, taktCompliant: false, bottleneckCode: 'ST-01' });
+  const [reliabilitySummary, setReliabilitySummary] = useState<{
+    bessSavingsPct: number;
+    peakShavingKw: number;
+    optimalPmHours: number;
+    pmOverdue: boolean;
+  }>({ bessSavingsPct: 24.0, peakShavingKw: 225, optimalPmHours: 3395, pmOverdue: false });
 
   const handleSpcSummaryChange = useCallback(
     (next: { cpk: number; inControl: boolean; violationCount: number }) => {
@@ -149,6 +158,18 @@ export function App() {
   const handleLineSummaryChange = useCallback(
     (next: { lbePct: number; taktCompliant: boolean; bottleneckCode: string }) => {
       setLineSummary(next);
+    },
+    [],
+  );
+
+  const handleReliabilitySummaryChange = useCallback(
+    (next: {
+      bessSavingsPct: number;
+      peakShavingKw: number;
+      optimalPmHours: number;
+      pmOverdue: boolean;
+    }) => {
+      setReliabilitySummary(next);
     },
     [],
   );
@@ -390,7 +411,7 @@ export function App() {
     sub: string;
     metric: string;
     alert?: boolean;
-    icon: 'floor' | 'gcode' | 'fft' | 'energy' | 'spc' | 'balance';
+    icon: 'floor' | 'gcode' | 'fft' | 'energy' | 'spc' | 'balance' | 'bess-rul';
   }> = [
     {
       id: 'factory-stage',
@@ -446,6 +467,15 @@ export function App() {
       metric: `${lineSummary.lbePct.toFixed(0)}%`,
       alert: !lineSummary.taktCompliant,
       icon: 'balance',
+    },
+    {
+      id: 'reliability-energy',
+      code: '07',
+      label: t.navReliabilityEnergy,
+      sub: 'WEIBULL // ISO 50001',
+      metric: `-${reliabilitySummary.bessSavingsPct.toFixed(0)}%`,
+      alert: reliabilitySummary.pmOverdue,
+      icon: 'bess-rul',
     },
   ];
 
@@ -529,6 +559,9 @@ export function App() {
               <div className="flex items-center gap-2">
                 <span className="font-display text-sm font-bold tracking-tight text-[var(--ink)] sm:text-base">
                   AEROFORGE 3D
+                </span>
+                <span className="rounded-[2px] border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--cobalt)]">
+                  v4.0
                 </span>
                 <span className="hidden items-center gap-1.5 rounded-[3px] border border-[var(--emerald)]/45 bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--emerald-bright)] sm:inline-flex">
                   <span className="h-1.5 w-1.5 rounded-[1px] bg-[var(--emerald-bright)]" />
@@ -644,7 +677,7 @@ export function App() {
         {/* Mobile & Tablet Structured SCADA Module Tab Bar (< xl) */}
         <nav
           aria-label="SCADA module tabs"
-          className="grid grid-cols-2 divide-x divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0 xl:hidden"
+          className="grid grid-cols-2 divide-x divide-y divide-[var(--border)] border-t border-[var(--border)] bg-[var(--surface-elevated)] sm:grid-cols-4 lg:grid-cols-7 lg:divide-y-0 xl:hidden"
         >
           {scadaTabs.map((tab) => {
             const active = activeModule === tab.id;
@@ -679,7 +712,7 @@ export function App() {
                   {t.scadaModules}
                 </span>
                 <span className="font-mono-tech text-[9px] font-bold text-[var(--cobalt)]">
-                  6 ACTIVE
+                  7 ACTIVE
                 </span>
               </div>
 
@@ -735,6 +768,13 @@ export function App() {
                         )}
                         {tab.icon === 'balance' && (
                           <FactoryBalanceIcon
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
+                            }`}
+                          />
+                        )}
+                        {tab.icon === 'bess-rul' && (
+                          <BatteryReliabilityIcon
                             className={`h-3.5 w-3.5 shrink-0 ${
                               active ? 'text-[var(--cobalt)]' : 'text-[var(--muted)]'
                             }`}
@@ -1176,6 +1216,11 @@ export function App() {
           {/* SECTION 6: PRODUCTION LINE CYCLE-TIME BOTTLENECK & TOC SIMULATOR (YAMAZUMI) */}
           <Suspense fallback={<ModuleChunkFallback label="LINE BALANCING TOC SIMULATOR" />}>
             <LineBalancingPanel lang={lang} onSummaryChange={handleLineSummaryChange} />
+          </Suspense>
+
+          {/* SECTION 7: WEIBULL ASSET SURVIVAL RUL & ISO 50001 BESS PEAK-SHAVING STUDIO */}
+          <Suspense fallback={<ModuleChunkFallback label="WEIBULL RUL & ISO 50001 BESS STUDIO" />}>
+            <ReliabilityEnergyLab lang={lang} onSummaryChange={handleReliabilitySummaryChange} />
           </Suspense>
 
           {/* ISO 7200 / DIN 6771 Engineering Drawing Title Block Footer */}

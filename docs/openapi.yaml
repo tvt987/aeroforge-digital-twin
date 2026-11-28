@@ -1,14 +1,16 @@
 openapi: 3.1.0
 info:
   title: AeroForge 3D Digital Twin — Industry 4.0 SCADA API
-  version: 3.0.0
+  version: 4.0.0
   description: |
-    Production `.NET 10` Minimal API backing the AeroForge 3D Digital Twin v3.0 smart factory platform.
+    Production `.NET 10` Minimal API backing the AeroForge 3D Digital Twin v4.0 smart factory platform.
     Provides deterministic 6-axis CNC Forward/Inverse Kinematics & G-Code safety envelope validation
     (`Z >= 120mm` table collision guard), ISO 10816-3 vibration diagnostics with Weibull RUL survival math
     and automated AI work-order generation, Vietnam EVN 3-tier industrial solar + BESS peak-shaving optimization,
     Six Sigma Statistical Process Control (`X-Bar & R`, `Cp/Cpk`, `DPMO`, Western Electric & Nelson rules),
-    and 5-station Theory-of-Constraints (TOC) Yamazumi production line cycle-time balancing.
+    5-station Theory-of-Constraints (TOC) Yamazumi production line cycle-time balancing,
+    Barlow-Hunter Weibull Asset Survival & optimal preventive replacement interval (`t*`) analysis,
+    and ISO 50001 24-hour EVN 3-tier industrial tariff & LFP BESS peak-shaving dispatch optimization.
   contact:
     name: Truong Van Tinh — Solution Architect
     url: https://github.com/tvt987/aeroforge-digital-twin
@@ -34,6 +36,8 @@ tags:
     description: Six Sigma X-Bar & R Statistical Process Control, Cp/Cpk capability & Western Electric rules
   - name: ProductionLineBalancing
     description: Theory-of-Constraints (TOC) Yamazumi bottleneck analyzer & throughput optimizer
+  - name: Iso50001BessAndWeibull
+    description: "v4.0 ISO 50001 24-hour EVN 3-tier BESS peak-shaving dispatch & Weibull age-replacement PM optimization"
 
 paths:
   /health:
@@ -58,7 +62,7 @@ paths:
                     example: AeroForge.Api
                   version:
                     type: string
-                    example: 3.0.0
+                    example: 4.0.0
                   runtime:
                     type: string
                     example: ".NET 10.0"
@@ -269,6 +273,75 @@ paths:
                 $ref: "#/components/schemas/LineBalanceResponse"
         "400":
           description: Empty station list or out-of-range shift/cycle/robot parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/energy/bess-optimize:
+    post:
+      tags: [Iso50001BessAndWeibull]
+      operationId: optimizeIso50001Bess
+      summary: "ISO 50001 24-hour EVN 3-tier industrial tariff & BESS peak-shaving dispatch optimizer (with optional embedded Weibull PM dossier)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Iso50001BessOptimizeRequest"
+            examples:
+              smartFactoryMicrogrid:
+                summary: "850 kW Factory Peak + 500 kWp Rooftop Solar + 800 kWh LFP BESS (92% RTE)"
+                value:
+                  factoryPeakLoadKw: 850
+                  rooftopSolarKwp: 500
+                  bessCapacityKwh: 800
+                  roundTripEfficiencyPct: 92
+      responses:
+        "200":
+          description: "24-hour energy-conserved dispatch profile with SoC [10%-100%], EVN monthly savings, peak demand shaving kW, Scope-2 CO2e avoided, and BESS CapEx payback"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Iso50001BessOptimizeResponse"
+        "400":
+          description: "Factory peak load, solar capacity, BESS capacity, round-trip efficiency, or embedded Weibull parameters outside allowed bounds"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+
+  /api/v1/reliability/weibull-pm:
+    post:
+      tags: [Iso50001BessAndWeibull]
+      operationId: analyzeWeibullMaintenance
+      summary: "Weibull asset survival R(t), instantaneous hazard rate h(t), MTBF/MTTR, conditional median RUL, optimal age-replacement interval t*, and annual avoided downtime savings"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WeibullMaintenanceRequest"
+            examples:
+              cncSpindleBearing:
+                summary: "CNC-01 Spindle Bearing (SKF 7014-CD/P4A, beta=2.6, eta=9,000h)"
+                value:
+                  assetId: cnc-spindle-bearing
+                  operatingHours: 3200
+                  betaShape: 2.6
+                  etaScaleHours: 9000
+                  mttrHours: 8.0
+                  unplannedDowntimeCostPerHrUsd: 1850
+                  plannedPmCostUsd: 1800
+      responses:
+        "200":
+          description: "Weibull reliability KPIs, optimal PM interval t*, USD & VND annual avoided downtime savings, and 61-point survival + cost/hr dual curve"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WeibullMaintenanceResponse"
+        "400":
+          description: "Weibull shape, characteristic life, operating hours, MTTR, or cost parameters outside allowed bounds"
           content:
             application/problem+json:
               schema:
@@ -677,3 +750,209 @@ components:
           items: { $ref: "#/components/schemas/LineStationMetrics" }
         recommendation:
           $ref: "#/components/schemas/StationExpansionRecommendation"
+
+    WeibullMaintenanceRequest:
+      type: object
+      properties:
+        assetId:
+          type: string
+          enum: [cnc-spindle-bearing, robot-harmonic-drive, hydraulic-servo-press, optical-qa-laser]
+          default: cnc-spindle-bearing
+        operatingHours: { type: number, minimum: 0, maximum: 50000, default: 3200 }
+        betaShape: { type: number, minimum: 1.0, maximum: 4.0, default: 2.6 }
+        etaScaleHours: { type: number, minimum: 500, maximum: 50000, default: 9000 }
+        mttrHours: { type: number, minimum: 0.5, maximum: 72, default: 8.0 }
+        unplannedDowntimeCostPerHrUsd: { type: number, minimum: 100, maximum: 25000, default: 1850 }
+        plannedPmCostUsd: { type: number, minimum: 100, maximum: 50000, default: 1800 }
+        annualOperatingHours: { type: number, default: 6240 }
+        usdExchangeRateVnd: { type: number, default: 25400 }
+
+    WeibullDualCurvePoint:
+      type: object
+      required: [hours, survivalPct, hazardRatePer1000Hrs, expectedCostPerHrUsd]
+      properties:
+        hours: { type: integer }
+        survivalPct: { type: number }
+        hazardRatePer1000Hrs: { type: number }
+        expectedCostPerHrUsd: { type: number }
+
+    WeibullMaintenanceResponse:
+      type: object
+      required:
+        - assetId
+        - operatingHours
+        - betaShape
+        - etaScaleHours
+        - mttrHours
+        - unplannedFailureCostUsd
+        - plannedPmCostUsd
+        - reliabilityPct
+        - cumulativeFailurePct
+        - hazardRatePerHr
+        - hazardRatePer1000Hrs
+        - mtbfHours
+        - medianRulHours
+        - optimalPmIntervalHours
+        - hoursUntilOptimalPm
+        - optimalCostPerHrUsd
+        - reactiveCostPerHrUsd
+        - currentAgeCostPerHrUsd
+        - pmOptimizationBeneficial
+        - pmActionStatus
+        - avoidedDowntimeHoursPerYear
+        - annualAvoidedDowntimeSavingsUsd
+        - annualAvoidedDowntimeSavingsVnd
+        - curve
+      properties:
+        assetId: { type: string }
+        operatingHours: { type: integer }
+        betaShape: { type: number }
+        etaScaleHours: { type: integer }
+        mttrHours: { type: number }
+        unplannedFailureCostUsd: { type: integer, format: int64 }
+        plannedPmCostUsd: { type: integer, format: int64 }
+        reliabilityPct: { type: number }
+        cumulativeFailurePct: { type: number }
+        hazardRatePerHr: { type: number }
+        hazardRatePer1000Hrs: { type: number }
+        mtbfHours: { type: integer }
+        medianRulHours: { type: integer }
+        optimalPmIntervalHours: { type: integer }
+        hoursUntilOptimalPm: { type: integer }
+        optimalCostPerHrUsd: { type: number }
+        reactiveCostPerHrUsd: { type: number }
+        currentAgeCostPerHrUsd: { type: number }
+        pmOptimizationBeneficial: { type: boolean }
+        pmActionStatus: { type: string, enum: [NOMINAL, SCHEDULE_WINDOW, OVERDUE_PM] }
+        avoidedDowntimeHoursPerYear: { type: number }
+        annualAvoidedDowntimeSavingsUsd: { type: integer, format: int64 }
+        annualAvoidedDowntimeSavingsVnd: { type: integer, format: int64 }
+        curve:
+          type: array
+          items: { $ref: "#/components/schemas/WeibullDualCurvePoint" }
+
+    Iso50001BessOptimizeRequest:
+      type: object
+      properties:
+        factoryPeakLoadKw: { type: number, minimum: 200, maximum: 2000, default: 850 }
+        rooftopSolarKwp: { type: number, minimum: 0, maximum: 1000, default: 500 }
+        bessCapacityKwh: { type: number, minimum: 0, maximum: 2000, default: 800 }
+        roundTripEfficiencyPct: { type: number, minimum: 85, maximum: 95, default: 92 }
+        assetReliability:
+          $ref: "#/components/schemas/WeibullMaintenanceRequest"
+
+    Iso50001HourlyDispatchPoint:
+      type: object
+      required:
+        - hour
+        - tariffTier
+        - tariffVndPerKwh
+        - factoryLoadKw
+        - solarGenKw
+        - solarSelfConsumedKw
+        - solarCurtailedKw
+        - bessChargeKw
+        - bessDischargeKw
+        - bessLossKw
+        - netGridImportKw
+        - socStartPct
+        - socEndPct
+        - baselineCostVnd
+        - optimizedCostVnd
+      properties:
+        hour: { type: integer, minimum: 0, maximum: 23 }
+        tariffTier: { type: string, enum: [off-peak, normal, super-peak] }
+        tariffVndPerKwh: { type: integer }
+        factoryLoadKw: { type: number }
+        solarGenKw: { type: number }
+        solarSelfConsumedKw: { type: number }
+        solarCurtailedKw: { type: number }
+        bessChargeKw: { type: number }
+        bessDischargeKw: { type: number }
+        bessLossKw: { type: number }
+        netGridImportKw: { type: number }
+        socStartPct: { type: number }
+        socEndPct: { type: number }
+        baselineCostVnd: { type: integer, format: int64 }
+        optimizedCostVnd: { type: integer, format: int64 }
+
+    Iso50001BessOptimizeResponse:
+      type: object
+      required:
+        - factoryPeakLoadKw
+        - rooftopSolarKwp
+        - bessCapacityKwh
+        - roundTripEfficiencyPct
+        - hourly
+        - dailyLoadKwh
+        - dailySolarGenKwh
+        - dailySolarConsumedKwh
+        - dailySolarCurtailedKwh
+        - dailyGridImportKwh
+        - dailyBessChargedKwh
+        - dailyBessDischargedKwh
+        - dailyBessLossesKwh
+        - deltaStoredEnergyKwh
+        - energyBalanceResidualKwh
+        - minSocPct
+        - maxSocPct
+        - baselinePeakDemandKw
+        - optimizedPeakDemandKw
+        - peakDemandShavingKw
+        - superPeakBaselineKw
+        - superPeakOptimizedKw
+        - superPeakShavingKw
+        - superPeakEnergyShavedPct
+        - monthlyBaselineCostVnd
+        - monthlyOptimizedCostVnd
+        - monthlySavingsVnd
+        - monthlySavingsPct
+        - annualSavingsVnd
+        - annualSavingsUsd
+        - annualScope2Co2AvoidedTonnes
+        - solarCapexVnd
+        - bessCapexVnd
+        - totalCapexVnd
+        - bessCapexPaybackYears
+        - totalMicrogridPaybackYears
+      properties:
+        factoryPeakLoadKw: { type: number }
+        rooftopSolarKwp: { type: number }
+        bessCapacityKwh: { type: number }
+        roundTripEfficiencyPct: { type: number }
+        hourly:
+          type: array
+          items: { $ref: "#/components/schemas/Iso50001HourlyDispatchPoint" }
+        dailyLoadKwh: { type: number }
+        dailySolarGenKwh: { type: number }
+        dailySolarConsumedKwh: { type: number }
+        dailySolarCurtailedKwh: { type: number }
+        dailyGridImportKwh: { type: number }
+        dailyBessChargedKwh: { type: number }
+        dailyBessDischargedKwh: { type: number }
+        dailyBessLossesKwh: { type: number }
+        deltaStoredEnergyKwh: { type: number }
+        energyBalanceResidualKwh: { type: number }
+        minSocPct: { type: number }
+        maxSocPct: { type: number }
+        baselinePeakDemandKw: { type: number }
+        optimizedPeakDemandKw: { type: number }
+        peakDemandShavingKw: { type: number }
+        superPeakBaselineKw: { type: number }
+        superPeakOptimizedKw: { type: number }
+        superPeakShavingKw: { type: number }
+        superPeakEnergyShavedPct: { type: number }
+        monthlyBaselineCostVnd: { type: integer, format: int64 }
+        monthlyOptimizedCostVnd: { type: integer, format: int64 }
+        monthlySavingsVnd: { type: integer, format: int64 }
+        monthlySavingsPct: { type: number }
+        annualSavingsVnd: { type: integer, format: int64 }
+        annualSavingsUsd: { type: integer, format: int64 }
+        annualScope2Co2AvoidedTonnes: { type: number }
+        solarCapexVnd: { type: integer, format: int64 }
+        bessCapexVnd: { type: integer, format: int64 }
+        totalCapexVnd: { type: integer, format: int64 }
+        bessCapexPaybackYears: { type: number }
+        totalMicrogridPaybackYears: { type: number }
+        assetReliability:
+          $ref: "#/components/schemas/WeibullMaintenanceResponse"
