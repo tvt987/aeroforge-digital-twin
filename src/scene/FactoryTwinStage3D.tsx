@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import {
+  clampFrameDelta,
+  createFpsTelemetrySampler,
+  frameDamping,
+  shouldRunRafLoop,
+  subscribeReducedMotion,
+  type FpsTelemetrySample,
+} from '../utils/studioMotion';
 import { CAMERA_PRESETS } from '../data/factoryCatalog';
 import {
   applyMazePreset,
@@ -56,6 +64,8 @@ interface FactoryTwinStage3DProps {
   isWelding: boolean;
   activeFaults: ActiveFaults;
   telemetry: OeeTelemetry;
+  simPaused?: boolean;
+  resetSignal?: number;
   onQaInspect: (passed: boolean) => void;
   onSetFault: (faultId: FaultId, active: boolean) => void;
   onClearFaults: () => void;
@@ -66,6 +76,7 @@ interface FactoryTwinStage3DProps {
     robotPhase: RobotLivePhase;
     cncCuttingActive: boolean;
   }) => void;
+  onFpsTelemetry?: (sample: FpsTelemetrySample) => void;
 }
 
 interface ThermalTrackedMat {
@@ -260,12 +271,15 @@ export function FactoryTwinStage3D({
   isWelding,
   activeFaults,
   telemetry,
+  simPaused = false,
+  resetSignal = 0,
   onQaInspect,
   onSetFault,
   onClearFaults,
   onToggleThermal,
   onSelectCameraPreset,
   onLiveRobotSync,
+  onFpsTelemetry,
 }: FactoryTwinStage3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -333,8 +347,10 @@ export function FactoryTwinStage3D({
     telemetry,
     floorMode,
     selectedMachine,
+    simPaused,
     onQaInspect,
     onLiveRobotSync,
+    onFpsTelemetry,
   });
 
   stateRef.current = {
@@ -348,9 +364,18 @@ export function FactoryTwinStage3D({
     telemetry,
     floorMode,
     selectedMachine,
+    simPaused,
     onQaInspect,
     onLiveRobotSync,
+    onFpsTelemetry,
   };
+
+  const reducedMotionRef = useRef(false);
+  useEffect(() => {
+    return subscribeReducedMotion((reduced) => {
+      reducedMotionRef.current = reduced;
+    });
+  }, []);
 
   // Dirty flags for instant 3D obstacle & A* path tube regeneration
   const obstaclesDirtyRef = useRef(true);
@@ -370,7 +395,7 @@ export function FactoryTwinStage3D({
     camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
     camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
     camControlRef.current.isUserOrbiting = false;
-  }, [cameraPreset]);
+  }, [cameraPreset, resetSignal]);
 
   // Smooth camera glide when clicking a machine in 3D or switching floor modes
   const focusCameraOnMachine = useCallback((id: InspectableMachineId) => {
@@ -2077,9 +2102,20 @@ export function FactoryTwinStage3D({
     resizeObserver.observe(container);
 
     let isVisible = true;
+    let isDisposed = false;
+    let rafId = 0;
+    let prevTime = performance.now();
+    let elapsed = 0;
+    let hudTimer = 0;
+    let lastAgvPathSig = '';
+    let lastPausedReported = false;
+    const fpsSampler = createFpsTelemetrySampler(500);
+    let scheduleOrPause = () => {};
+
     const io = new IntersectionObserver(
       (entries) => {
         isVisible = entries[0]?.isIntersecting ?? true;
+        scheduleOrPause();
       },
       { threshold: 0.05 },
     );
@@ -2096,12 +2132,6 @@ export function FactoryTwinStage3D({
     // =========================================================================
     // 13. 60FPS LIVE CLOSED-LOOP ANIMATION & PHYSICS RENDER LOOP
     // =========================================================================
-    let rafId = 0;
-    let prevTime = performance.now();
-    let elapsed = 0;
-    let hudTimer = 0;
-    let lastAgvPathSig = '';
-
     const tmpColor = new THREE.Color();
 
     const getMachineFloorCenter = (
@@ -2116,28 +2146,59 @@ export function FactoryTwinStage3D({
     };
 
     const animate = (now: number) => {
-      rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+      rafId = 0;
+      if (isDisposed || !shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        fpsSampler.reset();
+        stateRef.current.onFpsTelemetry?.({ fps: 0, frameMs: 0, paused: true });
+        return;
+      }
+
+      const dt = clampFrameDelta(now, prevTime, 0.05);
       prevTime = now;
 
-      if (!isVisible) return;
-      elapsed += dt;
+      const s = stateRef.current;
+      const reducedMotion = reducedMotionRef.current;
+      const simDt = s.simPaused ? 0 : reducedMotion ? dt * 0.45 : dt;
+      elapsed += simDt;
       hudTimer += dt;
 
-      const s = stateRef.current;
+      if (s.simPaused) {
+        if (!lastPausedReported) {
+          lastPausedReported = true;
+          fpsSampler.reset();
+          s.onFpsTelemetry?.({ fps: 0, frameMs: 0, paused: true });
+        }
+      } else {
+        if (lastPausedReported) {
+          lastPausedReported = false;
+          fpsSampler.reset();
+        }
+        const sample = fpsSampler.record(now);
+        if (sample) {
+          s.onFpsTelemetry?.(sample);
+        }
+      }
+
       const sim = simRef.current;
-      if (!sim) return;
+      if (!sim) {
+        if (!isDisposed && shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+          rafId = requestAnimationFrame(animate);
+        }
+        return;
+      }
 
       // A. Step pure deterministic live factory simulation
       const externalOverride = s.robotMode !== 'auto' && sim.robotPhase !== 'command-ik-hold';
-      const stepEvents = stepFactorySimulation(sim, dt, {
-        activeFaults: s.activeFaults,
-        externalRobotOverride: externalOverride,
-        externalAngles: s.jointAngles,
-      });
+      if (simDt > 0) {
+        const stepEvents = stepFactorySimulation(sim, simDt, {
+          activeFaults: s.activeFaults,
+          externalRobotOverride: externalOverride,
+          externalAngles: s.jointAngles,
+        });
 
-      for (const qa of stepEvents.qaResults) {
-        s.onQaInspect(qa.passed);
+        for (const qa of stepEvents.qaResults) {
+          s.onQaInspect(qa.passed);
+        }
       }
 
       // Rebuild obstacles & A* path tubes whenever changed
@@ -2154,7 +2215,7 @@ export function FactoryTwinStage3D({
 
       // B. Smooth camera preset / focus glide
       if (!camControlRef.current.isUserOrbiting) {
-        const alpha = 1 - Math.exp(-5.0 * dt);
+        const alpha = frameDamping(5.0, dt);
         camera.position.lerp(camControlRef.current.targetPos, alpha);
         camControlRef.current.currentLook.lerp(camControlRef.current.targetLook, alpha);
         camera.lookAt(camControlRef.current.currentLook);
@@ -2507,12 +2568,44 @@ export function FactoryTwinStage3D({
       }
 
       renderer.render(scene, camera);
+
+      if (!isDisposed && shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        rafId = requestAnimationFrame(animate);
+      }
     };
 
-    rafId = requestAnimationFrame(animate);
+    scheduleOrPause = () => {
+      if (isDisposed) return;
+      if (shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        if (rafId === 0) {
+          prevTime = performance.now();
+          fpsSampler.reset();
+          lastPausedReported = false;
+          rafId = requestAnimationFrame(animate);
+        }
+      } else {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        fpsSampler.reset();
+        stateRef.current.onFpsTelemetry?.({ fps: 0, frameMs: 0, paused: true });
+      }
+    };
+
+    const onVisibilityChange = () => {
+      scheduleOrPause();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    scheduleOrPause();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      isDisposed = true;
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       resizeObserver.disconnect();
       io.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);

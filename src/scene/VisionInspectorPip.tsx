@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VisionInspectionFrame } from '../engines/factoryLiveSimulation';
 import type { Lang } from '../types/factory';
+import {
+  clampFrameDelta,
+  shouldRunRafLoop,
+  subscribeReducedMotion,
+} from '../utils/studioMotion';
 
 interface VisionInspectorPipProps {
   frame: VisionInspectionFrame;
@@ -40,10 +45,23 @@ export function VisionInspectorPip({
 
     let rafId = 0;
     let phase = 0;
+    let lastTime = performance.now();
+    let isVisible = true;
+    let reducedMotion = false;
+    let disposed = false;
 
-    const renderFrame = () => {
-      rafId = requestAnimationFrame(renderFrame);
-      phase += 0.045;
+    const unsubReduced = subscribeReducedMotion((reduced) => {
+      reducedMotion = reduced;
+    });
+
+    const renderFrame = (nowMs: number) => {
+      rafId = 0;
+      if (disposed || !shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        return;
+      }
+      const dt = clampFrameDelta(nowMs, lastTime, 0.05);
+      lastTime = nowMs;
+      phase += dt * (reducedMotion ? 0.65 : 2.7);
       const f = frameRef.current;
       const isDefect = f.verdict === 'DEFECT';
       const isScanning = f.verdict === 'SCANNING';
@@ -223,10 +241,52 @@ export function VisionInspectorPip({
       ctx.textAlign = 'right';
       ctx.fillText(f.pistonArmed ? 'PNEU-EJECT ARMED' : 'EXP 420us', w - 7, h - 6);
       ctx.textAlign = 'left';
+
+      if (!disposed && shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(rafId);
+    const syncLoop = () => {
+      if (disposed) return;
+      if (shouldRunRafLoop({ isVisible, isDocumentHidden: document.hidden })) {
+        if (rafId === 0) {
+          lastTime = performance.now();
+          rafId = requestAnimationFrame(renderFrame);
+        }
+      } else if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const io =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isVisible = entries[0]?.isIntersecting ?? true;
+              syncLoop();
+            },
+            { threshold: 0.05 },
+          )
+        : null;
+    io?.observe(canvas);
+
+    const onVisibilityChange = () => {
+      syncLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    syncLoop();
+
+    return () => {
+      disposed = true;
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      io?.disconnect();
+      unsubReduced();
+    };
   }, [collapsed]);
 
   const isDefect = frame.verdict === 'DEFECT';

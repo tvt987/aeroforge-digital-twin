@@ -40,6 +40,7 @@ export function VietQrDisplay({
             width={208}
             height={232}
             loading="eager"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setLiveError(true)}
             className="h-full w-full object-contain"

@@ -62,6 +62,11 @@ import {
   buildTelemetryCsv,
   triggerTextDownload,
 } from './utils/exportDossier';
+import {
+  formatFpsTelemetry,
+  resolveStudioShortcutAction,
+  type FpsTelemetrySample,
+} from './utils/studioMotion';
 
 const FactoryTwinStage3D = lazy(() => import('./scene/FactoryTwinStage3D'));
 const GCodeSequencerPanel = lazy(() => import('./components/GCodeSequencerPanel'));
@@ -134,6 +139,14 @@ export function App() {
 
   // Enterprise License Modal (MBBank VietQR 29.9M VND)
   const [licenseModalOpen, setLicenseModalOpen] = useState<boolean>(false);
+  const [simPaused, setSimPaused] = useState<boolean>(false);
+  const [resetCameraSeq, setResetCameraSeq] = useState<number>(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [fpsTelemetry, setFpsTelemetry] = useState<FpsTelemetrySample>({
+    fps: 60,
+    frameMs: 16.7,
+    paused: false,
+  });
 
   // Live v3.0/v4.0 Left-Rail telemetry summaries from lazy SPC, TOC & RUL/BESS modules
   const [spcSummary, setSpcSummary] = useState<{
@@ -199,14 +212,16 @@ export function App() {
     }
   }, [gcodeValidation.safeToExecute, gcodePlaying]);
 
-  // Smooth deterministic simulation clock (20 Hz UI telemetry update for Auto Cycle, G-Code & AGVs)
+  // Smooth deterministic simulation clock (20 Hz UI telemetry update for Auto Cycle, G-Code & AGVs; pauses when hidden/paused)
   useEffect(() => {
+    if (simPaused) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       setSimSec((prev) => prev + 0.05);
       setGcodeElapsedSec((prev) => (gcodePlaying ? prev + 0.05 : prev));
     }, 50);
     return () => window.clearInterval(id);
-  }, [gcodePlaying]);
+  }, [gcodePlaying, simPaused]);
 
   const autoSample = useMemo(() => {
     const cyclePeriodSec = activeFaults['grid-sag'] ? 14.5 : 9.5;
@@ -293,6 +308,47 @@ export function App() {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, []);
+
+  // VIP Pro Studio Keyboard Shortcuts (1-7 SCADA modules, Space play/pause sim, R reset camera, L EN/VI, ? legend)
+  useEffect(() => {
+    const moduleOrder: ScadaModuleId[] = [
+      'factory-stage',
+      'gcode-sequencer',
+      'predictive-lab',
+      'evn-energy',
+      'spc-quality',
+      'line-balancing',
+      'reliability-energy',
+    ];
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveStudioShortcutAction(event, {
+        viewCount: moduleOrder.length,
+        shortcutsOpen,
+      });
+      if (!action) return;
+
+      if (action.type === 'select-view') {
+        const nextMod = moduleOrder[action.index];
+        if (nextMod) handleNavigateModule(nextMod);
+      } else if (action.type === 'toggle-play') {
+        event.preventDefault();
+        setSimPaused((prev) => !prev);
+      } else if (action.type === 'reset-view') {
+        setCameraPreset('overview');
+        setThermalMode(false);
+        setResetCameraSeq((prev) => prev + 1);
+      } else if (action.type === 'toggle-lang') {
+        setLang((prev) => (prev === 'en' ? 'vi' : 'en'));
+      } else if (action.type === 'toggle-shortcuts') {
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+      } else if (action.type === 'close-shortcuts') {
+        setShortcutsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNavigateModule, shortcutsOpen]);
 
   const handleQaInspect = useCallback((passed: boolean) => {
     if (passed) {
@@ -679,6 +735,23 @@ export function App() {
               {lang === 'en' ? 'EN / VI' : 'VI / EN'}
             </button>
 
+            {/* Studio Keyboard Shortcuts Toggle (?) */}
+            <button
+              type="button"
+              data-testid="btn-shortcuts-toggle"
+              aria-expanded={shortcutsOpen}
+              aria-label={lang === 'vi' ? 'Phím tắt CAD (?)' : 'CAD Keyboard Shortcuts (?)'}
+              title={lang === 'vi' ? 'Phím tắt (?)' : 'Shortcuts (?)'}
+              onClick={() => setShortcutsOpen((prev) => !prev)}
+              className={`hidden h-[30px] w-[30px] items-center justify-center rounded-[4px] border font-mono-tech text-[11px] font-bold transition-colors sm:inline-flex cursor-pointer ${
+                shortcutsOpen
+                  ? 'border-[var(--cobalt)] bg-[var(--cobalt-soft)] text-[var(--cobalt)]'
+                  : 'border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--muted)] hover:border-[var(--cobalt)] hover:text-[var(--ink)]'
+              }`}
+            >
+              ?
+            </button>
+
             {/* Daylight CAD / Night Shift Theme Switch */}
             <button
               type="button"
@@ -952,21 +1025,42 @@ export function App() {
                     </span>
                   </div>
 
-                  {/* Thermal Infrared Mode Toggle Switch */}
-                  <button
-                    type="button"
-                    data-testid="thermal-mode-toggle"
-                    aria-pressed={thermalMode}
-                    onClick={() => setThermalMode((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 font-mono-tech text-[10px] font-bold transition-colors cursor-pointer ${
-                      thermalMode
-                        ? 'border-[var(--amber)] bg-[var(--amber)] text-[var(--on-amber)]'
-                        : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink)] hover:border-[var(--amber)]'
-                    }`}
-                  >
-                    <ThermalIcon className="h-3.5 w-3.5" />
-                    {thermalMode ? t.thermalActive : t.thermalMode}
-                  </button>
+                  {/* Live 60 FPS Telemetry Pill + Thermal Infrared Mode Toggle Switch */}
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      data-testid="stage-fps-pill"
+                      className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-1 font-mono-tech text-[10px] font-bold text-[var(--ink-secondary)]"
+                      title={lang === 'vi' ? 'Nhịp khung hình 3D trực tiếp' : 'Live 3D frame telemetry'}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-[1px] ${
+                          fpsTelemetry.paused || simPaused
+                            ? 'bg-[var(--amber)]'
+                            : 'bg-[var(--emerald-bright)]'
+                        }`}
+                      />
+                      <span>
+                        {formatFpsTelemetry(
+                          simPaused ? { fps: 0, frameMs: 0, paused: true } : fpsTelemetry,
+                        )}
+                      </span>
+                    </span>
+
+                    <button
+                      type="button"
+                      data-testid="thermal-mode-toggle"
+                      aria-pressed={thermalMode}
+                      onClick={() => setThermalMode((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 font-mono-tech text-[10px] font-bold transition-colors cursor-pointer ${
+                        thermalMode
+                          ? 'border-[var(--amber)] bg-[var(--amber)] text-[var(--on-amber)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink)] hover:border-[var(--amber)]'
+                      }`}
+                    >
+                      <ThermalIcon className="h-3.5 w-3.5" />
+                      {thermalMode ? t.thermalActive : t.thermalMode}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Structured Live SCADA Telemetry Bar (Crisp 1px Grid Hairlines) */}
@@ -1079,12 +1173,15 @@ export function App() {
                         isWelding={effectiveWelding}
                         activeFaults={activeFaults}
                         telemetry={telemetry}
+                        simPaused={simPaused}
+                        resetSignal={resetCameraSeq}
                         onQaInspect={handleQaInspect}
                         onSetFault={handleSetFault}
                         onClearFaults={handleClearFaults}
                         onToggleThermal={handleToggleThermal}
                         onSelectCameraPreset={handleCameraPreset}
                         onLiveRobotSync={handleLiveRobotSync}
+                        onFpsTelemetry={setFpsTelemetry}
                       />
                     </Suspense>
 
@@ -1204,6 +1301,8 @@ export function App() {
             </div>
           </section>
 
+          {/* SECTION 2-7: DEFERRED SCADA MODULES WITH CONTENT-VISIBILITY */}
+          <div className="cv-auto">
           {/* SECTION 2: PROGRAMMABLE 6-AXIS CNC WAYPOINT / G-CODE PATH SEQUENCER */}
           <Suspense fallback={<ModuleChunkFallback label="G-CODE SEQUENCER" />}>
             <GCodeSequencerPanel
@@ -1259,6 +1358,7 @@ export function App() {
           <Suspense fallback={<ModuleChunkFallback label="WEIBULL RUL & ISO 50001 BESS STUDIO" />}>
             <ReliabilityEnergyLab lang={lang} onSummaryChange={handleReliabilitySummaryChange} />
           </Suspense>
+          </div>
 
           {/* ISO 7200 / DIN 6771 Engineering Drawing Title Block Footer */}
           <footer className="border-t border-[var(--border-strong)] bg-[var(--surface)] px-4 py-5 sm:px-6">
@@ -1306,6 +1406,61 @@ export function App() {
           </footer>
         </main>
       </div>
+
+      {/* VIP Pro CAD Keyboard Shortcut Legend Pill */}
+      {shortcutsOpen && (
+        <div
+          role="dialog"
+          aria-label={lang === 'vi' ? 'Phím tắt SCADA CAD' : 'SCADA CAD Keyboard Shortcuts'}
+          data-testid="studio-shortcut-legend"
+          className="no-print fixed right-4 bottom-4 z-50 w-[min(320px,calc(100vw-2rem))] rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface)]/95 p-3.5 shadow-2xl backdrop-blur-md"
+        >
+          <div className="mb-2 flex items-center justify-between border-b border-[var(--border)] pb-1.5">
+            <span className="font-mono-tech text-[10px] font-bold tracking-[0.14em] text-[var(--cobalt)] uppercase">
+              {lang === 'vi' ? 'PHÍM TẮT WORKSTATION' : 'WORKSTATION SHORTCUTS'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(false)}
+              className="rounded-[3px] px-1.5 py-0.5 font-mono-tech text-[10px] text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+            >
+              ESC
+            </button>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono-tech text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--muted)]">{lang === 'vi' ? 'Module SCADA' : 'SCADA Tabs'}</dt>
+              <dd className="rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink)]">
+                1-7
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--muted)]">{lang === 'vi' ? 'Chạy/Dừng' : 'Play/Pause'}</dt>
+              <dd className="rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink)]">
+                Space
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--muted)]">{lang === 'vi' ? 'Đặt lại cam' : 'Reset Cam'}</dt>
+              <dd className="rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink)]">
+                R
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--muted)]">{lang === 'vi' ? 'Ngôn ngữ' : 'Language'}</dt>
+              <dd className="rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink)]">
+                L
+              </dd>
+            </div>
+            <div className="col-span-2 flex items-center justify-between gap-2 border-t border-[var(--border)] pt-1.5">
+              <dt className="text-[var(--muted)]">{lang === 'vi' ? 'Ẩn/Hiện phím tắt' : 'Toggle shortcuts'}</dt>
+              <dd className="rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink)]">
+                ?
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
 
       {/* Printable A4 Shift & Predictive AI Dossier */}
       <Suspense fallback={null}>
