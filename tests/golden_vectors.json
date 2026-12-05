@@ -1,0 +1,1244 @@
+{
+  "schemaVersion": "6.0.0",
+  "domain": "aeroforge-digital-twin",
+  "blueprint": "squad_11d.md Section 3.1 (Aerospace CNC Laser-Welding & AGV Fab Bay)",
+  "kinematicsGeometryMm": {
+    "d1": 480,
+    "a1": 160,
+    "l2": 760,
+    "l3": 640,
+    "l4": 240,
+    "clearanceZMinMm": 120,
+    "horizontalReachMinMm": 180,
+    "totalReachMaxMm": 1641
+  },
+  "forwardKinematicsVectors": [
+    {
+      "id": "home",
+      "angles": {
+        "j1": 0,
+        "j2": 0,
+        "j3": 0,
+        "j4": 0,
+        "j5": 0,
+        "gripper": 75
+      },
+      "payloadKg": 14,
+      "expected": {
+        "shoulderMm": {
+          "x": 160,
+          "y": 480,
+          "z": 0
+        },
+        "elbowMm": {
+          "x": 160,
+          "y": 1240,
+          "z": 0
+        },
+        "wristMm": {
+          "x": 800,
+          "y": 1240,
+          "z": 0
+        },
+        "endEffectorMm": {
+          "x": 1040,
+          "y": 1240,
+          "z": 0
+        },
+        "clearanceZMm": 1240,
+        "horizontalReachMm": 1040,
+        "totalReachMm": 1162.8,
+        "withinEnvelope": true,
+        "jointTorquesNm": {
+          "j1": 217.5,
+          "j2": 265.3,
+          "j3": 265.3,
+          "j4": 42,
+          "j5": 7.3
+        },
+        "peakLoadPct": 78
+      }
+    },
+    {
+      "id": "pick-conveyor",
+      "angles": {
+        "j1": -48,
+        "j2": 24,
+        "j3": 26,
+        "j4": 32,
+        "j5": 15,
+        "gripper": 22
+      },
+      "payloadKg": 18,
+      "expected": {
+        "shoulderMm": {
+          "x": 107.1,
+          "y": 480,
+          "z": 118.9
+        },
+        "elbowMm": {
+          "x": 313.9,
+          "y": 1174.3,
+          "z": 348.6
+        },
+        "wristMm": {
+          "x": 589.2,
+          "y": 684,
+          "z": 654.3
+        },
+        "endEffectorMm": {
+          "x": 611.5,
+          "y": 446.4,
+          "z": 679.2
+        },
+        "clearanceZMm": 446.4,
+        "horizontalReachMm": 913.9,
+        "totalReachMm": 754.7,
+        "withinEnvelope": true,
+        "jointTorquesNm": {
+          "j1": 199.6,
+          "j2": 383.6,
+          "j3": 171.4,
+          "j4": 7.2,
+          "j5": 9.7
+        },
+        "peakLoadPct": 66
+      }
+    },
+    {
+      "id": "weld-jig",
+      "angles": {
+        "j1": 24,
+        "j2": 31,
+        "j3": 18,
+        "j4": 36,
+        "j5": -35,
+        "gripper": 12
+      },
+      "payloadKg": 16,
+      "expected": {
+        "shoulderMm": {
+          "x": 146.2,
+          "y": 480,
+          "z": -65.1
+        },
+        "elbowMm": {
+          "x": 503.8,
+          "y": 1131.4,
+          "z": -224.3
+        },
+        "wristMm": {
+          "x": 887.3,
+          "y": 648.4,
+          "z": -395.1
+        },
+        "endEffectorMm": {
+          "x": 906.4,
+          "y": 409.3,
+          "z": -403.6
+        },
+        "clearanceZMm": 409.3,
+        "horizontalReachMm": 992.2,
+        "totalReachMm": 835.2,
+        "withinEnvelope": true,
+        "jointTorquesNm": {
+          "j1": 213.7,
+          "j2": 425,
+          "j3": 163.9,
+          "j4": 4.1,
+          "j5": 10.7
+        },
+        "peakLoadPct": 73
+      }
+    },
+    {
+      "id": "table-collision-dip",
+      "angles": {
+        "j1": 20,
+        "j2": 52,
+        "j3": 48,
+        "j4": -18,
+        "j5": 0,
+        "gripper": 20
+      },
+      "payloadKg": 14,
+      "expected": {
+        "shoulderMm": {
+          "x": 150.4,
+          "y": 480,
+          "z": -54.7
+        },
+        "elbowMm": {
+          "x": 713.1,
+          "y": 947.9,
+          "z": -259.6
+        },
+        "wristMm": {
+          "x": 608.7,
+          "y": 317.6,
+          "z": -221.5
+        },
+        "endEffectorMm": {
+          "x": 640.1,
+          "y": 80,
+          "z": -233
+        },
+        "clearanceZMm": 80,
+        "horizontalReachMm": 681.2,
+        "totalReachMm": 657,
+        "withinEnvelope": false,
+        "jointTorquesNm": {
+          "j1": 123.8,
+          "j2": 352,
+          "j3": 35.8,
+          "j4": 5.8,
+          "j5": 7.3
+        },
+        "peakLoadPct": 61
+      }
+    },
+    {
+      "id": "inner-singularity",
+      "angles": {
+        "j1": 0,
+        "j2": -30,
+        "j3": -30,
+        "j4": -30,
+        "j5": 0,
+        "gripper": 50
+      },
+      "payloadKg": 14,
+      "expected": {
+        "shoulderMm": {
+          "x": 160,
+          "y": 480,
+          "z": 0
+        },
+        "elbowMm": {
+          "x": -220,
+          "y": 1138.2,
+          "z": 0
+        },
+        "wristMm": {
+          "x": 100,
+          "y": 1692.4,
+          "z": 0
+        },
+        "endEffectorMm": {
+          "x": 100,
+          "y": 1932.4,
+          "z": 0
+        },
+        "clearanceZMm": 1932.4,
+        "horizontalReachMm": 100,
+        "totalReachMm": 1453.7,
+        "withinEnvelope": false,
+        "jointTorquesNm": {
+          "j1": 23.9,
+          "j2": 129.9,
+          "j3": 116.2,
+          "j4": 0,
+          "j5": 7.3
+        },
+        "peakLoadPct": 34
+      }
+    }
+  ],
+  "inverseKinematicsVectors": [
+    {
+      "id": "pick-conveyor",
+      "input": {
+        "targetMm": {
+          "x": 640,
+          "y": 760,
+          "z": 740
+        },
+        "toolPitchDeg": 175,
+        "j5Deg": 15,
+        "gripper": 22
+      },
+      "expected": {
+        "angles": {
+          "j1": -49.14,
+          "j2": 14.85,
+          "j3": 4.82,
+          "j4": 65.32,
+          "j5": 15,
+          "gripper": 22
+        },
+        "reachable": true,
+        "clamped": false,
+        "positionErrorMm": 0.1,
+        "computedTipMm": {
+          "x": 640.1,
+          "y": 760.1,
+          "z": 740
+        }
+      }
+    },
+    {
+      "id": "weld-jig",
+      "input": {
+        "targetMm": {
+          "x": 980,
+          "y": 840,
+          "z": -260
+        },
+        "toolPitchDeg": 158,
+        "j5Deg": -35,
+        "gripper": 10
+      },
+      "expected": {
+        "angles": {
+          "j1": 14.86,
+          "j2": 11.02,
+          "j3": 3.78,
+          "j4": 53.2,
+          "j5": -35,
+          "gripper": 10
+        },
+        "reachable": true,
+        "clamped": false,
+        "positionErrorMm": 0,
+        "computedTipMm": {
+          "x": 980,
+          "y": 840,
+          "z": -260
+        }
+      }
+    },
+    {
+      "id": "park-home",
+      "input": {
+        "targetMm": {
+          "x": 880,
+          "y": 1240,
+          "z": 0
+        },
+        "toolPitchDeg": 90,
+        "j5Deg": 0,
+        "gripper": 75
+      },
+      "expected": {
+        "angles": {
+          "j1": 0,
+          "j2": -12.14,
+          "j3": 10.62,
+          "j4": 1.52,
+          "j5": 0,
+          "gripper": 75
+        },
+        "reachable": true,
+        "clamped": false,
+        "positionErrorMm": 0.1,
+        "computedTipMm": {
+          "x": 879.9,
+          "y": 1240,
+          "z": 0
+        }
+      }
+    },
+    {
+      "id": "unreachable-outer",
+      "input": {
+        "targetMm": {
+          "x": 2400,
+          "y": 1200,
+          "z": 0
+        },
+        "toolPitchDeg": 90,
+        "j5Deg": 0,
+        "gripper": 50
+      },
+      "expected": {
+        "angles": {
+          "j1": 0,
+          "j2": 63.92,
+          "j3": -76.24,
+          "j4": 12.33,
+          "j5": 0,
+          "gripper": 50
+        },
+        "reachable": false,
+        "clamped": true,
+        "positionErrorMm": 735.7,
+        "computedTipMm": {
+          "x": 1707.9,
+          "y": 950.6,
+          "z": 0
+        }
+      }
+    }
+  ],
+  "gcodeSafetyVectors": {
+    "nominalWeldProgram": {
+      "waypoints": [
+        {
+          "id": "wp-10",
+          "label": "Rapid Approach Billet",
+          "command": "G00",
+          "angles": {
+            "j1": -42,
+            "j2": 14,
+            "j3": 18,
+            "j4": 34,
+            "j5": 0,
+            "gripper": 82
+          },
+          "feedRateMmS": 450,
+          "dwellSec": 0,
+          "comment": "Safe rapid above pick conveyor"
+        },
+        {
+          "id": "wp-20",
+          "label": "Transfer To Weld Jig",
+          "command": "G00",
+          "angles": {
+            "j1": 12,
+            "j2": 26,
+            "j3": 20,
+            "j4": 34,
+            "j5": -36,
+            "gripper": 16
+          },
+          "feedRateMmS": 420,
+          "dwellSec": 0,
+          "comment": "Position workpiece at laser seam origin"
+        },
+        {
+          "id": "wp-30",
+          "label": "Laser Beam Enable",
+          "command": "M03",
+          "angles": {
+            "j1": 14,
+            "j2": 28,
+            "j3": 20,
+            "j4": 34,
+            "j5": -36,
+            "gripper": 14
+          },
+          "feedRateMmS": 180,
+          "dwellSec": 0.4,
+          "comment": "Ignite fiber laser interlock"
+        },
+        {
+          "id": "wp-40",
+          "label": "Linear Seam Weld A",
+          "command": "G01",
+          "angles": {
+            "j1": 24,
+            "j2": 31,
+            "j3": 18,
+            "j4": 36,
+            "j5": 10,
+            "gripper": 14
+          },
+          "feedRateMmS": 180,
+          "dwellSec": 0,
+          "comment": "Controlled weld pass segment 1"
+        },
+        {
+          "id": "wp-50",
+          "label": "Linear Seam Weld B",
+          "command": "G01",
+          "angles": {
+            "j1": 34,
+            "j2": 29,
+            "j3": 16,
+            "j4": 38,
+            "j5": 42,
+            "gripper": 14
+          },
+          "feedRateMmS": 160,
+          "dwellSec": 0,
+          "comment": "Controlled weld pass segment 2"
+        },
+        {
+          "id": "wp-60",
+          "label": "Laser Beam Off",
+          "command": "M05",
+          "angles": {
+            "j1": 34,
+            "j2": 24,
+            "j3": 14,
+            "j4": 34,
+            "j5": 18,
+            "gripper": 16
+          },
+          "feedRateMmS": 250,
+          "dwellSec": 0.4,
+          "comment": "Shut down laser emitter"
+        },
+        {
+          "id": "wp-70",
+          "label": "Optical Seam Dwell QA",
+          "command": "G04",
+          "angles": {
+            "j1": 28,
+            "j2": 20,
+            "j3": 12,
+            "j4": 30,
+            "j5": 0,
+            "gripper": 22
+          },
+          "feedRateMmS": 200,
+          "dwellSec": 1.4,
+          "comment": "Hold for thermal & optical seam scan"
+        },
+        {
+          "id": "wp-80",
+          "label": "Rapid Retract Home",
+          "command": "G00",
+          "angles": {
+            "j1": 0,
+            "j2": 4,
+            "j3": 4,
+            "j4": 24,
+            "j5": 0,
+            "gripper": 78
+          },
+          "feedRateMmS": 480,
+          "dwellSec": 0,
+          "comment": "Return clear of tooling table"
+        }
+      ],
+      "expected": {
+        "valid": true,
+        "safeToExecute": true,
+        "totalCycleTimeSec": 6.28,
+        "totalPathLengthMm": 2202.7,
+        "laserOnDurationSec": 2.1,
+        "minClearanceZMm": 409.3,
+        "violationCount": 0
+      }
+    },
+    "g00LaserKillInterlock": {
+      "waypoints": [
+        {
+          "id": "lk-1",
+          "label": "Laser Enable",
+          "command": "M03",
+          "angles": {
+            "j1": 14,
+            "j2": 28,
+            "j3": 20,
+            "j4": 34,
+            "j5": -36,
+            "gripper": 14
+          },
+          "feedRateMmS": 180,
+          "dwellSec": 0.4
+        },
+        {
+          "id": "lk-2",
+          "label": "Rapid Interlock Kill",
+          "command": "G00",
+          "angles": {
+            "j1": 24,
+            "j2": 24,
+            "j3": 16,
+            "j4": 32,
+            "j5": 0,
+            "gripper": 14
+          },
+          "feedRateMmS": 450,
+          "dwellSec": 0
+        },
+        {
+          "id": "lk-3",
+          "label": "Post-Rapid Linear Move",
+          "command": "G01",
+          "angles": {
+            "j1": 30,
+            "j2": 26,
+            "j3": 16,
+            "j4": 34,
+            "j5": 10,
+            "gripper": 14
+          },
+          "feedRateMmS": 180,
+          "dwellSec": 0
+        }
+      ],
+      "expected": {
+        "valid": true,
+        "segmentLaserFlags": [
+          true,
+          false,
+          false
+        ],
+        "laserOnDurationSec": 0
+      }
+    },
+    "floorCollisionGuard": {
+      "waypoints": [
+        {
+          "id": "wp-10",
+          "label": "Rapid Approach Billet",
+          "command": "G00",
+          "angles": {
+            "j1": -42,
+            "j2": 14,
+            "j3": 18,
+            "j4": 34,
+            "j5": 0,
+            "gripper": 82
+          },
+          "feedRateMmS": 450,
+          "dwellSec": 0,
+          "comment": "Safe rapid above pick conveyor"
+        },
+        {
+          "id": "wp-collision-test",
+          "label": "Unsafe Table Dip (Z < 120mm)",
+          "command": "G01",
+          "angles": {
+            "j1": 20,
+            "j2": 52,
+            "j3": 48,
+            "j4": -18,
+            "j5": 0,
+            "gripper": 20
+          },
+          "feedRateMmS": 150,
+          "dwellSec": 0,
+          "comment": "Triggers Z >= 120mm worktable safety guard"
+        }
+      ],
+      "expected": {
+        "safeToExecute": false,
+        "minClearanceZMm": 80,
+        "violationCodes": [
+          "FLOOR_COLLISION"
+        ]
+      }
+    },
+    "innerSingularityGuard": {
+      "waypoints": [
+        {
+          "id": "wp-singularity-test",
+          "label": "Inner Pedestal Singularity",
+          "command": "G00",
+          "angles": {
+            "j1": 0,
+            "j2": -30,
+            "j3": -30,
+            "j4": -30,
+            "j5": 0,
+            "gripper": 50
+          },
+          "feedRateMmS": 160,
+          "dwellSec": 0
+        }
+      ],
+      "expected": {
+        "safeToExecute": false,
+        "violationCodes": [
+          "INNER_SINGULARITY"
+        ]
+      }
+    }
+  },
+  "oeeIdentityVectors": [
+    {
+      "id": "nominal",
+      "faults": {
+        "spindleOverheat": false,
+        "bearingCrack": false,
+        "conveyorJam": false,
+        "gridSag": false
+      },
+      "liveQaPassed": 412,
+      "liveQaRejected": 4,
+      "expected": {
+        "availabilityPct": 97.4,
+        "performancePct": 95.8,
+        "qualityPct": 99.1,
+        "oeePct": 92.5,
+        "oeeExactPct": 92.469417,
+        "spindleTempC": 58.2,
+        "bearingTempC": 49.5,
+        "statusLevel": "nominal",
+        "activeFaultCount": 0
+      }
+    },
+    {
+      "id": "spindle-overheat",
+      "faults": {
+        "spindleOverheat": true,
+        "bearingCrack": false,
+        "conveyorJam": false,
+        "gridSag": false
+      },
+      "liveQaPassed": 412,
+      "liveQaRejected": 4,
+      "expected": {
+        "availabilityPct": 97.4,
+        "performancePct": 81.6,
+        "qualityPct": 96,
+        "oeePct": 76.3,
+        "oeeExactPct": 76.299264,
+        "spindleTempC": 112.2,
+        "bearingTempC": 69,
+        "statusLevel": "critical",
+        "activeFaultCount": 1
+      }
+    },
+    {
+      "id": "bearing-crack",
+      "faults": {
+        "spindleOverheat": false,
+        "bearingCrack": true,
+        "conveyorJam": false,
+        "gridSag": false
+      },
+      "liveQaPassed": 412,
+      "liveQaRejected": 4,
+      "expected": {
+        "availabilityPct": 88.9,
+        "performancePct": 84.2,
+        "qualityPct": 94.9,
+        "oeePct": 71,
+        "oeeExactPct": 71.036256,
+        "spindleTempC": 69.4,
+        "bearingTempC": 77.9,
+        "statusLevel": "critical",
+        "activeFaultCount": 1
+      }
+    },
+    {
+      "id": "conveyor-jam",
+      "faults": {
+        "spindleOverheat": false,
+        "bearingCrack": false,
+        "conveyorJam": true,
+        "gridSag": false
+      },
+      "liveQaPassed": 412,
+      "liveQaRejected": 4,
+      "expected": {
+        "availabilityPct": 63.4,
+        "performancePct": 73.3,
+        "qualityPct": 93.1,
+        "oeePct": 43.3,
+        "oeeExactPct": 43.265618,
+        "spindleTempC": 58.2,
+        "bearingTempC": 49.5,
+        "statusLevel": "critical",
+        "activeFaultCount": 1
+      }
+    },
+    {
+      "id": "grid-sag",
+      "faults": {
+        "spindleOverheat": false,
+        "bearingCrack": false,
+        "conveyorJam": false,
+        "gridSag": true
+      },
+      "liveQaPassed": 412,
+      "liveQaRejected": 4,
+      "expected": {
+        "availabilityPct": 91,
+        "performancePct": 77.8,
+        "qualityPct": 99.1,
+        "oeePct": 70.2,
+        "oeeExactPct": 70.160818,
+        "spindleTempC": 58.2,
+        "bearingTempC": 49.5,
+        "statusLevel": "warning",
+        "activeFaultCount": 1
+      }
+    }
+  ],
+  "iso10816ZoneVectors": [
+    {
+      "rmsVelocityMmS": 0.95,
+      "expectedZone": "A"
+    },
+    {
+      "rmsVelocityMmS": 1.8,
+      "expectedZone": "A"
+    },
+    {
+      "rmsVelocityMmS": 1.81,
+      "expectedZone": "B"
+    },
+    {
+      "rmsVelocityMmS": 4.5,
+      "expectedZone": "B"
+    },
+    {
+      "rmsVelocityMmS": 4.51,
+      "expectedZone": "C"
+    },
+    {
+      "rmsVelocityMmS": 11.2,
+      "expectedZone": "C"
+    },
+    {
+      "rmsVelocityMmS": 11.21,
+      "expectedZone": "D"
+    },
+    {
+      "rmsVelocityMmS": 14.6,
+      "expectedZone": "D"
+    }
+  ],
+  "spcSixSigmaVectors": [
+    {
+      "id": "healthy-world-class",
+      "targetMm": 25,
+      "toleranceMm": 0.025,
+      "batches": [
+        {
+          "batchNumber": 1,
+          "samples": [
+            24.99471,
+            24.9967,
+            25.00024,
+            25.00378,
+            25.00577
+          ]
+        },
+        {
+          "batchNumber": 2,
+          "samples": [
+            24.99373,
+            24.99589,
+            24.99972,
+            25.00355,
+            25.00571
+          ]
+        },
+        {
+          "batchNumber": 3,
+          "samples": [
+            24.99486,
+            24.99677,
+            25.00016,
+            25.00355,
+            25.00546
+          ]
+        },
+        {
+          "batchNumber": 4,
+          "samples": [
+            24.99371,
+            24.99591,
+            24.99982,
+            25.00373,
+            25.00593
+          ]
+        },
+        {
+          "batchNumber": 5,
+          "samples": [
+            24.99447,
+            24.99657,
+            25.00029,
+            25.00401,
+            25.00611
+          ]
+        },
+        {
+          "batchNumber": 6,
+          "samples": [
+            24.99439,
+            24.99636,
+            24.99986,
+            25.00336,
+            25.00533
+          ]
+        },
+        {
+          "batchNumber": 7,
+          "samples": [
+            24.99356,
+            24.9958,
+            24.99978,
+            25.00376,
+            25.006
+          ]
+        },
+        {
+          "batchNumber": 8,
+          "samples": [
+            24.99485,
+            24.99679,
+            25.00026,
+            25.00373,
+            25.00567
+          ]
+        },
+        {
+          "batchNumber": 9,
+          "samples": [
+            24.99388,
+            24.99601,
+            24.99981,
+            25.00361,
+            25.00574
+          ]
+        },
+        {
+          "batchNumber": 10,
+          "samples": [
+            24.99454,
+            24.99657,
+            25.00018,
+            25.00379,
+            25.00582
+          ]
+        },
+        {
+          "batchNumber": 11,
+          "samples": [
+            24.9937,
+            24.99588,
+            24.99975,
+            25.00362,
+            25.0058
+          ]
+        },
+        {
+          "batchNumber": 12,
+          "samples": [
+            24.99485,
+            24.99678,
+            25.00021,
+            25.00364,
+            25.00557
+          ]
+        }
+      ],
+      "expected": {
+        "grandMeanMm": 25.00001,
+        "averageRangeMm": 0.01147,
+        "cp": 1.69,
+        "cpk": 1.69,
+        "inControl": true,
+        "capabilityStatus": "world-class",
+        "violationCodes": []
+      }
+    },
+    {
+      "id": "tool-wear-drift-18um",
+      "targetMm": 25,
+      "toleranceMm": 0.025,
+      "batches": [
+        {
+          "batchNumber": 1,
+          "samples": [
+            24.99892,
+            25.00115,
+            25.0051,
+            25.00905,
+            25.01128
+          ]
+        },
+        {
+          "batchNumber": 2,
+          "samples": [
+            24.99798,
+            25.00039,
+            25.00467,
+            25.00895,
+            25.01136
+          ]
+        },
+        {
+          "batchNumber": 3,
+          "samples": [
+            24.99943,
+            25.00156,
+            25.00535,
+            25.00913,
+            25.01127
+          ]
+        },
+        {
+          "batchNumber": 4,
+          "samples": [
+            24.99855,
+            25.00101,
+            25.00537,
+            25.00974,
+            25.01219
+          ]
+        },
+        {
+          "batchNumber": 5,
+          "samples": [
+            24.99983,
+            25.00217,
+            25.00633,
+            25.01049,
+            25.01282
+          ]
+        },
+        {
+          "batchNumber": 6,
+          "samples": [
+            25.00039,
+            25.00259,
+            25.0065,
+            25.01041,
+            25.01261
+          ]
+        },
+        {
+          "batchNumber": 7,
+          "samples": [
+            25.00018,
+            25.00268,
+            25.00713,
+            25.01158,
+            25.01408
+          ]
+        },
+        {
+          "batchNumber": 8,
+          "samples": [
+            25.00238,
+            25.00456,
+            25.00843,
+            25.0123,
+            25.01448
+          ]
+        },
+        {
+          "batchNumber": 9,
+          "samples": [
+            25.00228,
+            25.00467,
+            25.00891,
+            25.01315,
+            25.01554
+          ]
+        },
+        {
+          "batchNumber": 10,
+          "samples": [
+            25.00401,
+            25.00628,
+            25.01031,
+            25.01435,
+            25.01662
+          ]
+        },
+        {
+          "batchNumber": 11,
+          "samples": [
+            25.00426,
+            25.00669,
+            25.01102,
+            25.01534,
+            25.01777
+          ]
+        },
+        {
+          "batchNumber": 12,
+          "samples": [
+            25.00673,
+            25.00888,
+            25.01271,
+            25.01654,
+            25.0187
+          ]
+        },
+        {
+          "batchNumber": 13,
+          "samples": [
+            25.00742,
+            25.00979,
+            25.01399,
+            25.01819,
+            25.02055
+          ]
+        },
+        {
+          "batchNumber": 14,
+          "samples": [
+            25.00876,
+            25.01101,
+            25.015,
+            25.01899,
+            25.02124
+          ]
+        },
+        {
+          "batchNumber": 15,
+          "samples": [
+            25.01011,
+            25.01258,
+            25.01699,
+            25.0214,
+            25.02387
+          ]
+        },
+        {
+          "batchNumber": 16,
+          "samples": [
+            25.01241,
+            25.01452,
+            25.01827,
+            25.02201,
+            25.02412
+          ]
+        },
+        {
+          "batchNumber": 17,
+          "samples": [
+            25.01372,
+            25.01613,
+            25.02042,
+            25.0247,
+            25.02711
+          ]
+        },
+        {
+          "batchNumber": 18,
+          "samples": [
+            25.01536,
+            25.01765,
+            25.02173,
+            25.02581,
+            25.0281
+          ]
+        }
+      ],
+      "expected": {
+        "grandMeanMm": 25.01101,
+        "averageRangeMm": 0.01283,
+        "cp": 1.51,
+        "cpk": 0.85,
+        "inControl": false,
+        "capabilityStatus": "incapable",
+        "violationCodes": [
+          "WE-1",
+          "WE-2",
+          "NELSON-3"
+        ]
+      }
+    }
+  ],
+  "weibullReliabilityVectors": {
+    "assets": [
+      {
+        "id": "cnc-spindle-bearing",
+        "input": {
+          "assetId": "cnc-spindle-bearing",
+          "operatingHours": 3200,
+          "betaShape": 2.6,
+          "etaScaleHours": 9000,
+          "mttrHours": 8,
+          "unplannedDowntimeCostPerHrUsd": 1850,
+          "plannedPmCostUsd": 1800
+        },
+        "expected": {
+          "reliabilityPct": 93.43,
+          "mtbfHours": 7994,
+          "medianRulHours": 4903,
+          "optimalPmIntervalHours": 3256,
+          "optimalCostPerHrUsd": 0.907,
+          "reactiveCostPerHrUsd": 2.223,
+          "pmOptimizationBeneficial": true,
+          "pmActionStatus": "SCHEDULE_WINDOW"
+        }
+      },
+      {
+        "id": "robot-harmonic-drive",
+        "input": {
+          "assetId": "robot-harmonic-drive",
+          "operatingHours": 4800,
+          "betaShape": 2.2,
+          "etaScaleHours": 12500,
+          "mttrHours": 10,
+          "unplannedDowntimeCostPerHrUsd": 2200,
+          "plannedPmCostUsd": 2950
+        },
+        "expected": {
+          "reliabilityPct": 88.54,
+          "mtbfHours": 11070,
+          "medianRulHours": 6590,
+          "optimalPmIntervalHours": 4477,
+          "optimalCostPerHrUsd": 1.228,
+          "reactiveCostPerHrUsd": 2.427,
+          "pmOptimizationBeneficial": true,
+          "pmActionStatus": "OVERDUE_PM"
+        }
+      },
+      {
+        "id": "hydraulic-servo-press",
+        "input": {
+          "assetId": "hydraulic-servo-press",
+          "operatingHours": 2600,
+          "betaShape": 3.1,
+          "etaScaleHours": 7200,
+          "mttrHours": 12,
+          "unplannedDowntimeCostPerHrUsd": 2600,
+          "plannedPmCostUsd": 2400
+        },
+        "expected": {
+          "reliabilityPct": 95.84,
+          "mtbfHours": 6439,
+          "medianRulHours": 3921,
+          "optimalPmIntervalHours": 2442,
+          "optimalCostPerHrUsd": 1.457,
+          "reactiveCostPerHrUsd": 5.46,
+          "pmOptimizationBeneficial": true,
+          "pmActionStatus": "OVERDUE_PM"
+        }
+      }
+    ],
+    "monotonicitySweep": {
+      "etaScaleHours": 9000,
+      "betaShape": 2.6,
+      "points": [
+        {
+          "hours": 0,
+          "reliability": 1,
+          "medianRulHours": 7816.666
+        },
+        {
+          "hours": 1500,
+          "reliability": 0.990565,
+          "medianRulHours": 6357.612
+        },
+        {
+          "hours": 3200,
+          "reliability": 0.934282,
+          "medianRulHours": 4903.048
+        },
+        {
+          "hours": 5400,
+          "reliability": 0.767231,
+          "medianRulHours": 3453.102
+        },
+        {
+          "hours": 8000,
+          "reliability": 0.478924,
+          "medianRulHours": 2325.531
+        }
+      ]
+    }
+  },
+  "iso50001BessVector": {
+    "input": {
+      "factoryPeakLoadKw": 850,
+      "rooftopSolarKwp": 500,
+      "bessCapacityKwh": 800,
+      "roundTripEfficiencyPct": 92
+    },
+    "expected": {
+      "dailyLoadKwh": 14739,
+      "dailySolarGenKwh": 3355,
+      "energyBalanceResidualKwh": 0,
+      "minSocPct": 10,
+      "maxSocPct": 100,
+      "monthlySavingsVnd": 221012732,
+      "peakDemandShavingKw": 181
+    }
+  }
+}

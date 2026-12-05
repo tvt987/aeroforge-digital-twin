@@ -57,7 +57,7 @@ export function MachineTelemetryOverlay({
       case 'cnc-mill':
         return {
           code: 'CNC-MILL-02',
-          title: lang === 'vi' ? 'Trung Tâm Gia Công CNC 5 Trục' : '5-Axis CNC Machining Center',
+          title: lang === 'vi' ? 'Trung Tâm CNC 5 Trục' : '5-Axis CNC Machining Center',
           status: isOverheated
             ? 'CRITICAL OVERHEAT'
             : cncCuttingActive
@@ -74,7 +74,7 @@ export function MachineTelemetryOverlay({
       case 'kr60-robot':
         return {
           code: 'KR-60 6-AXIS',
-          title: lang === 'vi' ? 'Cánh Tay Robot Công Nghiệp KR-60' : 'KR-60 6-Axis Articulated Robot',
+          title: lang === 'vi' ? 'Robot Công Nghiệp KR-60' : 'KR-60 6-Axis Articulated Robot',
           status: isOverheated
             ? 'THERMAL DERATE'
             : robotPhase.toUpperCase().replace(/-/g, ' '),
@@ -89,7 +89,7 @@ export function MachineTelemetryOverlay({
       case 'vision-gate':
         return {
           code: 'VISION-QA-04',
-          title: lang === 'vi' ? 'Cổng Thị Giác AI & Piston Loại Phôi' : 'AI Optical Vision Gate & Pusher',
+          title: lang === 'vi' ? 'Cổng Thị Giác AI & Piston' : 'Optical Vision Gate & Pusher',
           status: isJammed ? 'GATE JAM HALT' : '120 FPS ACTIVE',
           statusTone: isJammed ? 'critical' : 'ok',
           metrics: [
@@ -106,8 +106,8 @@ export function MachineTelemetryOverlay({
           code: agv.code,
           title:
             lang === 'vi'
-              ? `Xe Nâng Tự Hành ${agv.code} (A* LiDAR)`
-              : `Autonomous Forklift ${agv.code} (A* LiDAR)`,
+              ? `Xe Nâng Tự Hành ${agv.code}`
+              : `Autonomous Forklift ${agv.code}`,
           status: agv.status.toUpperCase(),
           statusTone: agv.status === 'blocked' ? 'critical' : agv.status === 'yielding' ? 'amber' : 'ok',
           metrics: [
@@ -124,21 +124,20 @@ export function MachineTelemetryOverlay({
   return (
     <div
       data-testid="machine-telemetry-overlay"
-      className={`absolute left-3 top-12 z-20 w-[238px] overflow-hidden rounded-[5px] border backdrop-blur-md sm:top-13 sm:w-[258px] ${
+      className={`absolute left-2.5 top-12 z-20 w-[248px] overflow-hidden rounded-[5px] border shadow-[0_10px_28px_rgba(0,0,0,0.58)] ${
         meta.statusTone === 'critical'
-          ? 'border-[#ef4444]/85 bg-[#12070c]/92 shadow-[0_0_24px_rgba(239,68,68,0.28)]'
-          : 'border-[#38bdf8]/55 bg-[#060f1e]/92 shadow-[0_8px_24px_rgba(0,0,0,0.5)]'
+          ? 'border-[#ef4444]/85 bg-[#1b1013]/96'
+          : 'border-[#f59e0b]/55 bg-[#14171d]/96'
       }`}
     >
-      {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-white/10 px-2.5 py-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 font-mono-tech text-[9px]">
-            <span className="rounded-[2px] bg-[#0ea5e9]/25 px-1 py-0.5 font-bold text-[#38bdf8]">
+            <span className="rounded-[2px] bg-[#f59e0b]/20 px-1 py-0.5 font-bold text-[#fbbf24]">
               {meta.code}
             </span>
             <span
-              className={`truncate font-bold uppercase ${
+              className={`font-bold uppercase ${
                 meta.statusTone === 'critical'
                   ? 'text-[#f87171]'
                   : meta.statusTone === 'amber'
@@ -149,7 +148,7 @@ export function MachineTelemetryOverlay({
               {meta.status}
             </span>
           </div>
-          <p className="mt-0.5 truncate font-display text-[11px] font-bold text-[#f8fafc]">
+          <p className="mt-0.5 font-display text-[11px] font-bold text-[#f4f6f9]">
             {meta.title}
           </p>
         </div>
@@ -158,22 +157,21 @@ export function MachineTelemetryOverlay({
           data-testid="close-machine-overlay-btn"
           onClick={onClose}
           aria-label="Close machine telemetry overlay"
-          className="rounded-[3px] border border-white/15 p-0.5 text-[#94a3b8] hover:border-white/40 hover:text-white cursor-pointer"
+          className="rounded-[3px] border border-white/15 p-0.5 text-[#c2c9d6] hover:border-white/40 hover:text-white cursor-pointer"
         >
           <CloseIcon className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* 2x2 Live Metrics Grid */}
       <div className="grid grid-cols-2 gap-px bg-white/10 font-mono-tech">
         {meta.metrics.map((m) => (
-          <div key={m.label} className="bg-[#081224]/95 px-2.5 py-1.5">
-            <span className="block text-[8px] font-semibold uppercase tracking-wider text-[#94a3b8]">
+          <div key={m.label} className="bg-[#181b22] px-2.5 py-1.5">
+            <span className="block text-[8px] font-semibold uppercase tracking-wider text-[#9aa3b2]">
               {m.label}
             </span>
             <span
               className={`text-[11px] font-bold ${
-                m.hot ? 'text-[#f87171]' : 'text-[#e2e8f0]'
+                m.hot ? 'text-[#f87171]' : 'text-[#f4f6f9]'
               }`}
             >
               {m.value}
@@ -182,7 +180,6 @@ export function MachineTelemetryOverlay({
         ))}
       </div>
 
-      {/* Direct 1-Click Industrial Actions */}
       <div className="space-y-1.5 border-t border-white/10 p-2 font-mono-tech text-[9.5px]">
         {(machineId === 'cnc-mill' || machineId === 'kr60-robot') && (
           <>
@@ -194,7 +191,7 @@ export function MachineTelemetryOverlay({
                 className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#ef4444]/80 bg-[#ef4444]/20 px-2 py-1.5 font-bold uppercase text-[#fca5a5] transition-colors hover:bg-[#dc2626] hover:text-white cursor-pointer"
               >
                 <AlertIcon className="h-3.5 w-3.5 shrink-0" />
-                {lang === 'vi' ? 'Giả Lập Quá Nhiệt Bạc Đạn' : 'Inject Bearing Overheat'}
+                {lang === 'vi' ? 'Giả Lập Quá Nhiệt' : 'Inject Overheat'}
               </button>
             ) : (
               <button
@@ -204,7 +201,7 @@ export function MachineTelemetryOverlay({
                 className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#10b981] bg-[#047857] px-2 py-1.5 font-bold uppercase text-white transition-opacity hover:opacity-95 cursor-pointer"
               >
                 <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0" />
-                {lang === 'vi' ? 'Kích Hoạt Phục Hồi AI' : 'Execute AI Recovery'}
+                {lang === 'vi' ? 'Phục Hồi AI' : 'Execute AI Recovery'}
               </button>
             )}
           </>
@@ -215,10 +212,10 @@ export function MachineTelemetryOverlay({
             type="button"
             data-testid="overlay-inject-defect-btn"
             onClick={onInjectDefectivePart}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#f59e0b]/80 bg-[#f59e0b]/20 px-2 py-1.5 font-bold uppercase text-[#fde68a] transition-colors hover:bg-[#f59e0b] hover:text-[#0f172a] cursor-pointer"
+            className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#f59e0b]/80 bg-[#f59e0b]/20 px-2 py-1.5 font-bold uppercase text-[#fde68a] transition-colors hover:bg-[#f59e0b] hover:text-[#111317] cursor-pointer"
           >
             <AlertIcon className="h-3.5 w-3.5 shrink-0" />
-            {lang === 'vi' ? 'Bơm Phôi Lỗi Vi Nứt' : 'Inject Defective Part'}
+            {lang === 'vi' ? 'Bơm Phôi Lỗi' : 'Inject Defective Part'}
           </button>
         )}
 
@@ -227,9 +224,9 @@ export function MachineTelemetryOverlay({
             type="button"
             data-testid="overlay-drop-maze-btn"
             onClick={onDropMazePreset}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#22d3ee]/70 bg-[#0891b2]/25 px-2 py-1.5 font-bold uppercase text-[#67e8f9] transition-colors hover:bg-[#0891b2] hover:text-white cursor-pointer"
+            className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[#38bdf8]/70 bg-[#0284c7]/25 px-2 py-1.5 font-bold uppercase text-[#7dd3fc] transition-colors hover:bg-[#0284c7] hover:text-white cursor-pointer"
           >
-            {lang === 'vi' ? 'Thả Mê Cung A* Mẫu' : 'Drop A* Maze Preset'}
+            {lang === 'vi' ? 'Thả Mê Cung A*' : 'Drop A* Maze Preset'}
           </button>
         )}
 
@@ -240,8 +237,8 @@ export function MachineTelemetryOverlay({
             onClick={onToggleThermal}
             className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1 text-[9px] font-bold uppercase transition-colors cursor-pointer ${
               thermalMode
-                ? 'border-[#f59e0b] bg-[#f59e0b] text-[#0f172a]'
-                : 'border-white/20 bg-white/5 text-[#cbd5e1] hover:border-[#f59e0b] hover:text-white'
+                ? 'border-[#f59e0b] bg-[#f59e0b] text-[#111317]'
+                : 'border-white/20 bg-white/5 text-[#d1d5db] hover:border-[#f59e0b] hover:text-white'
             }`}
           >
             <ThermalIcon className="h-3 w-3 shrink-0" />
@@ -250,7 +247,7 @@ export function MachineTelemetryOverlay({
           <button
             type="button"
             onClick={onResetOverview}
-            className="rounded-[3px] border border-white/20 bg-white/5 px-2 py-1 text-[9px] font-bold uppercase text-[#cbd5e1] hover:border-[#38bdf8] hover:text-white cursor-pointer"
+            className="rounded-[3px] border border-white/20 bg-white/5 px-2 py-1 text-[9px] font-bold uppercase text-[#d1d5db] hover:border-[#f59e0b] hover:text-white cursor-pointer"
           >
             {lang === 'vi' ? 'Toàn Cảnh' : 'Overview'}
           </button>

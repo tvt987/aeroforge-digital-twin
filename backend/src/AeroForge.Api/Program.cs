@@ -282,6 +282,31 @@ v1.MapPost("/factory/line-balance", (LineBalanceRequest? request) =>
 .Produces<LineBalanceResponse>(StatusCodes.Status200OK)
 .ProducesProblem(StatusCodes.Status400BadRequest);
 
+v1.MapPost("/factory/oee-telemetry", (OeeTelemetryRequest? request) =>
+{
+    if (request is null)
+    {
+        return Results.Problem(
+            title: "Invalid OEE telemetry payload",
+            detail: "OeeTelemetryRequest body is required.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (request.LiveQaPassed < 0 || request.LiveQaRejected < 0)
+    {
+        return Results.Problem(
+            title: "Invalid QA counters",
+            detail: "LiveQaPassed and LiveQaRejected must be non-negative.",
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    var response = OeeTelemetryEngine.Compute(request.Faults ?? new ActiveFaultFlags(), request.LiveQaPassed, request.LiveQaRejected);
+    return Results.Ok(response);
+})
+.WithName("ComputeFactoryOeeTelemetry")
+.Produces<OeeTelemetryResponse>(StatusCodes.Status200OK)
+.ProducesProblem(StatusCodes.Status400BadRequest);
+
 static IResult? ValidateWeibullRequest(WeibullMaintenanceRequest request)
 {
     if (!double.IsFinite(request.OperatingHours) || request.OperatingHours < 0 || request.OperatingHours > 50_000)
