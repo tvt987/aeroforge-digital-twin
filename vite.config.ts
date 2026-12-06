@@ -26,7 +26,8 @@ export default defineConfig({
           if (
             n.includes('/src/graphics/') ||
             n.includes('/src/scene/') ||
-            n.includes('/src/engines/factoryLiveSimulation')
+            n.includes('/src/engines/factoryLiveSimulation') ||
+            n.includes('/src/engines/livingActivityDirector')
           ) {
             return 'graphics-aaa';
           }

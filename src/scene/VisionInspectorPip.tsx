@@ -266,7 +266,7 @@ export function VisionInspectorPip({
   return (
     <div
       data-testid="vision-inspector-pip"
-      className={`absolute bottom-9 right-2.5 z-20 overflow-hidden rounded-[5px] border shadow-[0_8px_24px_rgba(0,0,0,0.55)] ${
+      className={`absolute bottom-12 right-2.5 z-20 overflow-hidden rounded-[5px] border shadow-[0_8px_24px_rgba(0,0,0,0.55)] ${
         isDefect
           ? 'border-[#ef4444]/85 bg-[#1b1013]/96'
           : 'border-[#f59e0b]/45 bg-[#14171d]/96'

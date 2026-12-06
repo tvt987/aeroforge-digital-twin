@@ -49,8 +49,8 @@ export const CAMERA_PRESETS: CameraPresetSpec[] = [
     id: 'overview',
     labelEn: 'Bay Hero',
     labelVi: 'Toàn Cảnh',
-    position: [4.35, 5.45, 10.65],
-    target: [0.05, 1.05, 0.95],
+    position: [3.65, 5.05, 10.25],
+    target: [-0.05, 1.08, 0.65],
   },
   {
     id: 'robot-cell',

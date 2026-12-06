@@ -39,6 +39,16 @@ import {
   type RobotLivePhase,
   type VisionInspectionFrame,
 } from '../engines/factoryLiveSimulation';
+import {
+  createInitialLivingActivityState,
+  getLivingActivityPhaseSpec,
+  LIVING_ACTIVITY_PHASES,
+  selectLivingActivityPhase,
+  stepLivingActivityInPlace,
+  toggleLivingActivityAutoCycle,
+  type LivingActivityDirectorState,
+  type LivingActivityPhaseId,
+} from '../engines/livingActivityDirector';
 import { temperatureToIronbowHex } from '../engines/factoryTwin';
 import type {
   ActiveFaults,
@@ -67,6 +77,7 @@ import {
   createSmokeParticleTexture,
   type BayLightingMode,
 } from './factoryEnvironment';
+import { buildLivingFactoryActors } from './livingFactoryActorsBuilder';
 import { MachineTelemetryOverlay } from './MachineTelemetryOverlay';
 import { VisionInspectorPip } from './VisionInspectorPip';
 
@@ -210,6 +221,31 @@ export function FactoryTwinStage3D({
     simRef.current = createInitialFactorySimulation();
   }
 
+  // Wave 18 Living World Activity Choreography Director (zero-allocation ref + discrete React phase state)
+  const livingDirectorRef = useRef<LivingActivityDirectorState | null>(null);
+  if (!livingDirectorRef.current) {
+    livingDirectorRef.current = createInitialLivingActivityState('pre-check', false);
+  }
+  const [activityPhase, setActivityPhase] = useState<LivingActivityPhaseId>('pre-check');
+  const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(false);
+
+  const handleSelectActivityPhase = useCallback((phaseId: LivingActivityPhaseId) => {
+    const cur = livingDirectorRef.current;
+    if (!cur) return;
+    const next = selectLivingActivityPhase(cur, phaseId, { disableAutoCycle: true });
+    livingDirectorRef.current = next;
+    setActivityPhase(next.activePhase);
+    setActivityAutoCycle(next.autoCycle);
+  }, []);
+
+  const handleToggleActivityAutoCycle = useCallback(() => {
+    const cur = livingDirectorRef.current;
+    if (!cur) return;
+    const next = toggleLivingActivityAutoCycle(cur);
+    livingDirectorRef.current = next;
+    setActivityAutoCycle(next.autoCycle);
+  }, []);
+
   // Discrete React HUD snapshot (updated ONLY on explicit user actions — zero rAF setState!)
   const [hud, setHud] = useState<HudSyncSnapshot>(() => {
     const s = simRef.current!;
@@ -293,9 +329,9 @@ export function FactoryTwinStage3D({
 
   // Camera target & spherical orbit refs
   const camControlRef = useRef({
-    targetPos: new THREE.Vector3(4.35, 5.45, 10.65),
-    targetLook: new THREE.Vector3(0.05, 1.05, 0.95),
-    currentLook: new THREE.Vector3(0.05, 1.05, 0.95),
+    targetPos: new THREE.Vector3(3.65, 5.05, 10.25),
+    targetLook: new THREE.Vector3(-0.05, 1.08, 0.65),
+    currentLook: new THREE.Vector3(-0.05, 1.08, 0.65),
     isUserOrbiting: false,
     spherical: new THREE.Spherical(),
   });
@@ -591,6 +627,11 @@ export function FactoryTwinStage3D({
     // 9. Automated 16-Tool HSK-63A Carousel + Shielding Gas Cylinders + Aerospace Staging Rack
     const atcStation = buildAtcAndGasStation(mats, registry);
     scene.add(atcStation.group);
+
+    // 9b. Wave 18 Living World Actors: Lead Aerospace Quality Engineer at Glass Console,
+    // Robotics Calibration Technician w/ Cyan Laser Metrology Scanner, & Test-Cell Effects (ZERO PointLights!)
+    const livingActors = buildLivingFactoryActors(mats, contactTex, registry);
+    scene.add(livingActors.root);
 
     // 10. Motorized Roller Conveyor (Instanced 28 Brushed-Aluminum Rollers -> 1 Draw Call!)
     const convGroup = new THREE.Group();
@@ -1442,27 +1483,40 @@ export function FactoryTwinStage3D({
         s.thermalMode,
       );
 
-      // D. CNC 5-Axis Spindle, Rotary Trunnion, ATC Carousel, Overhead Hoist & Andon Tower
+      // D. CNC 5-Axis Spindle, Rotary Trunnion, ATC Carousel, Overhead Hoist, Andon & Living World Actors
+      const livingDir = livingDirectorRef.current;
+      if (livingDir && simDt > 0) {
+        const { phaseChanged } = stepLivingActivityInPlace(livingDir, simDt);
+        if (phaseChanged) {
+          setActivityPhase(livingDir.activePhase);
+        }
+      }
+      const spindleBoost = livingDir ? livingDir.spindleSpeedMultiplier : 1.0;
+      const thermalPhaseBoost = livingDir ? livingDir.thermalHaloLevel : 0;
+
       const isOverheat = s.activeFaults['spindle-overheat'] || s.activeFaults['bearing-crack'];
       const vibAmp = s.activeFaults['bearing-crack'] ? 0.024 : s.activeFaults['spindle-overheat'] ? 0.01 : 0;
       const jitterX = vibAmp > 0 ? Math.sin(elapsed * 92) * vibAmp : 0;
       const jitterZ = vibAmp > 0 ? Math.cos(elapsed * 108) * vibAmp : 0;
 
       cnc.spindleHeadGroup.position.set(jitterX, 1.7 - sim.cncSpindlePlunge01 * 0.24, jitterZ);
-      cnc.spindleRotor.rotation.y += simDt * (sim.cncCuttingActive ? 26.0 : 5.0);
-      cnc.rotaryTable.rotation.y += simDt * (sim.cncCuttingActive ? 2.2 : 0.25);
-      cnc.impellerGroup.rotation.y += simDt * (sim.cncCuttingActive ? 5.8 : 1.15);
+      cnc.spindleRotor.rotation.y += simDt * (sim.cncCuttingActive ? 26.0 : 5.0) * spindleBoost;
+      cnc.rotaryTable.rotation.y += simDt * (sim.cncCuttingActive ? 2.2 : 0.25) * spindleBoost;
+      cnc.impellerGroup.rotation.y += simDt * (sim.cncCuttingActive ? 5.8 : 1.15) * spindleBoost;
       cnc.impellerGroup.rotation.z = Math.sin(elapsed * 1.65) * ((s.cutawayActive || s.thermalMode) ? 0.14 : 0.05);
-      cnc.impellerCutMat.color.setHex(s.thermalMode || sim.cncCuttingActive ? 0xf97316 : 0x38bdf8);
-      cnc.impellerCutMat.opacity = (s.cutawayActive || s.thermalMode) ? 0.96 : 0.72;
+      cnc.impellerCutMat.color.setHex(
+        s.thermalMode || sim.cncCuttingActive || thermalPhaseBoost > 0.5 ? 0xf97316 : 0x38bdf8,
+      );
+      cnc.impellerCutMat.opacity = (s.cutawayActive || s.thermalMode || thermalPhaseBoost > 0.5) ? 0.96 : 0.72;
       atcStation.carouselWheel.rotation.z += simDt * 0.18;
       bayEnclosure.hoistTrolley.position.x = -0.6 + Math.sin(elapsed * 0.22) * 1.4;
 
-      // Keep cncFlashGroup live (blazing plasma cone during cutting, glowing pilot arc at standby)
+      // Keep cncFlashGroup live (blazing plasma cone during cutting / Machining phase, glowing pilot arc at standby)
       cnc.cncFlashGroup.visible = true;
-      const arcBoost = sim.cncCuttingActive ? 1.42 : 0.55;
-      cnc.cncFlashCone.scale.setScalar(sim.cncCuttingActive ? 1.0 + 0.18 * Math.sin(elapsed * 36) : 0.48);
-      cnc.cncFlashCore.scale.setScalar(sim.cncCuttingActive ? 0.92 + 0.3 * Math.sin(elapsed * 44) : 0.45);
+      const machiningHot = sim.cncCuttingActive || thermalPhaseBoost > 0.55;
+      const arcBoost = machiningHot ? 1.48 : 0.55;
+      cnc.cncFlashCone.scale.setScalar(machiningHot ? 1.0 + 0.18 * Math.sin(elapsed * 36) : 0.48);
+      cnc.cncFlashCore.scale.setScalar(machiningHot ? 0.92 + 0.3 * Math.sin(elapsed * 44) : 0.45);
       updatePlasmaSparkArcUniforms(
         mats.cncPlasmaConeMat,
         elapsed,
@@ -1470,6 +1524,10 @@ export function FactoryTwinStage3D({
         elapsed * 6.2 + 1.1,
         s.thermalMode,
       );
+
+      if (livingDir) {
+        livingActors.update(livingDir, elapsed, simDt > 0 ? dt : 0, s.thermalMode, s.cutawayActive);
+      }
 
       const blinkFast = Math.sin(elapsed * 11) > 0;
       const blinkMed = Math.sin(elapsed * 5) > 0;
@@ -2069,15 +2127,91 @@ export function FactoryTwinStage3D({
       )}
 
       {/* COMPACT BOTTOM-LEFT DIRECT-DOM STATUS PILL */}
-      <div className="pointer-events-none absolute bottom-2 left-2.5 z-10 hidden rounded-[3px] border border-white/12 bg-[#14171d]/90 px-2 py-0.5 font-mono-tech text-[9px] font-semibold text-[#d1d5db] sm:inline-block">
+      <div className="pointer-events-none absolute bottom-2 left-2.5 z-10 hidden rounded-[3px] border border-white/12 bg-[#14171d]/90 px-2 py-0.5 font-mono-tech text-[9px] font-semibold text-[#d1d5db] xl:inline-block">
         <span ref={liveTelemetryRef}>KR-60 ACTIVE · QA 412 OK / 4 REJ · A* 0 OBS</span>
+      </div>
+
+      {/* WAVE 18 INTERACTIVE ACTIVITY CHOREOGRAPHY DIRECTOR BAR (ZERO EMOJIS, BILINGUAL VI/EN) */}
+      <div
+        data-testid="living-activity-bar"
+        className="pointer-events-auto absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-center justify-center gap-1 rounded-[5px] border border-white/15 bg-[#14171d]/94 p-1 shadow-[0_6px_18px_rgba(0,0,0,0.52)] sm:left-auto sm:right-2.5 sm:justify-end"
+        role="group"
+        aria-label={lang === 'vi' ? 'Điều Phối Hoạt Động Xưởng 3D' : '3D Bay Activity Choreography'}
+      >
+        <span
+          className="hidden items-center gap-1.5 px-1.5 font-mono-tech text-[8.5px] font-bold uppercase tracking-wider text-[#939cad] md:inline-flex"
+          title={
+            lang === 'vi'
+              ? getLivingActivityPhaseSpec(activityPhase).actorCueVi
+              : getLivingActivityPhaseSpec(activityPhase).actorCueEn
+          }
+        >
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: getLivingActivityPhaseSpec(activityPhase).accentHex }}
+            aria-hidden="true"
+          />
+          {lang === 'vi' ? 'KỊCH BẢN' : 'CREW'}
+        </span>
+
+        {LIVING_ACTIVITY_PHASES.map((phase) => {
+          const active = activityPhase === phase.id;
+          const activeClass =
+            phase.id === 'pre-check'
+              ? 'bg-[#38bdf8] text-[#061320]'
+              : phase.id === 'machining'
+                ? 'bg-[#f59e0b] text-[#111317]'
+                : phase.id === 'laser-qc'
+                  ? 'bg-[#22d3ee] text-[#051820]'
+                  : 'bg-[#10b981] text-[#04150e]';
+          return (
+            <button
+              key={phase.id}
+              type="button"
+              data-testid={`activity-phase-${phase.id}`}
+              aria-pressed={active}
+              title={lang === 'vi' ? phase.actorCueVi : phase.actorCueEn}
+              onClick={() => handleSelectActivityPhase(phase.id)}
+              className={`rounded-[3px] px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? activeClass
+                  : 'text-[#d1d5db] hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <span className="mr-1 opacity-75">{phase.code}</span>
+              {lang === 'vi' ? phase.labelVi : phase.labelEn}
+            </button>
+          );
+        })}
+
+        <span className="mx-0.5 hidden h-3.5 w-px bg-white/15 sm:inline-block" aria-hidden="true" />
+
+        <button
+          type="button"
+          data-testid="activity-auto-toggle"
+          aria-pressed={activityAutoCycle}
+          onClick={handleToggleActivityAutoCycle}
+          className={`inline-flex items-center gap-1 rounded-[3px] border px-2 py-1 font-mono-tech text-[9px] font-bold uppercase transition-colors cursor-pointer whitespace-nowrap ${
+            activityAutoCycle
+              ? 'border-[#10b981] bg-[#10b981]/20 text-[#34d399]'
+              : 'border-white/15 bg-white/5 text-[#c2c9d6] hover:border-white/35 hover:text-white'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              activityAutoCycle ? 'bg-[#34d399]' : 'bg-[#6b7280]'
+            }`}
+            aria-hidden="true"
+          />
+          {lang === 'vi' ? 'Tự Động' : 'Auto'}
+        </button>
       </div>
 
       {/* LIVE A* STATS BAR WHEN OBSTACLES ACTIVE */}
       {(floorMode === 'obstacle' || hud.obstacleCount > 0) && (
         <div
           data-testid="astar-stats-badge"
-          className="pointer-events-none absolute bottom-2 right-2.5 z-20 rounded-[4px] border border-[#38bdf8]/60 bg-[#14171d]/94 px-2.5 py-0.5 font-mono-tech text-[9px] font-bold text-[#e5e7eb] whitespace-nowrap"
+          className="pointer-events-none absolute bottom-12 right-2.5 z-20 rounded-[4px] border border-[#38bdf8]/60 bg-[#14171d]/94 px-2.5 py-0.5 font-mono-tech text-[9px] font-bold text-[#e5e7eb] whitespace-nowrap"
         >
           <span className="text-[#fbbf24]">OBS: {hud.obstacleCount}</span>
           <span className="mx-1.5 text-white/30">|</span>
@@ -2091,7 +2225,7 @@ export function FactoryTwinStage3D({
       {floorMode === 'command-ik' && hud.commandIkTarget && (
         <div
           data-testid="ik-command-status-pill"
-          className={`pointer-events-none absolute bottom-2 right-2.5 z-20 rounded-[4px] border px-2.5 py-0.5 font-mono-tech text-[9px] font-bold whitespace-nowrap ${
+          className={`pointer-events-none absolute bottom-12 right-2.5 z-20 rounded-[4px] border px-2.5 py-0.5 font-mono-tech text-[9px] font-bold whitespace-nowrap ${
             hud.commandIkTarget.reachable
               ? 'border-[#10b981]/75 bg-[#0a1d17]/95 text-[#6ee7b7]'
               : 'border-[#f59e0b]/85 bg-[#221608]/95 text-[#fde68a]'
