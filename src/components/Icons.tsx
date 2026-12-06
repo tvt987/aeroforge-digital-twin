@@ -305,3 +305,13 @@ export function BatteryReliabilityIcon({ className = 'w-4 h-4' }: IconProps) {
     </svg>
   );
 }
+
+export function BookDocsIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16.5H6.5A2.5 2.5 0 0 0 4 22V5.5Z" strokeLinejoin="round" />
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" strokeLinecap="round" />
+      <path d="M8.5 7.5h7M8.5 11.5h5" strokeLinecap="round" />
+    </svg>
+  );
+}

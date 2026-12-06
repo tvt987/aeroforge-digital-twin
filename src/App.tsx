@@ -38,6 +38,7 @@ import {
 import {
   AeroForgeLogoIcon,
   BatteryReliabilityIcon,
+  BookDocsIcon,
   CameraIcon,
   CodeTerminalIcon,
   CpuNodeIcon,
@@ -76,6 +77,8 @@ import { resolveStudioShortcutAction } from './utils/studioMotion';
 const FactoryTwinStage3D = lazy(() => import('./scene/FactoryTwinStage3D'));
 const BelowFoldWorkbench = lazy(() => import('./components/BelowFoldWorkbench'));
 const EnterpriseLicenseModal = lazy(() => import('./components/EnterpriseLicenseModal'));
+const loadProjectDocsDrawer = () => import('./components/ProjectDocsDrawer');
+const ProjectDocsDrawer = lazy(loadProjectDocsDrawer);
 
 type ScadaModuleId =
   | 'factory-stage'
@@ -140,6 +143,7 @@ export function App() {
   });
 
   const [licenseModalOpen, setLicenseModalOpen] = useState<boolean>(false);
+  const [docsOpen, setDocsOpen] = useState<boolean>(false);
   const [simPaused, setSimPaused] = useState<boolean>(false);
   const [resetCameraSeq, setResetCameraSeq] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
@@ -169,10 +173,19 @@ export function App() {
   useEffect(() => {
     window.dispatchEvent(
       new CustomEvent('tvt:pause-bg-webgl', {
-        detail: { paused: licenseModalOpen || shortcutsOpen },
+        detail: { paused: licenseModalOpen || shortcutsOpen || docsOpen },
       }),
     );
-  }, [licenseModalOpen, shortcutsOpen]);
+  }, [licenseModalOpen, shortcutsOpen, docsOpen]);
+
+  // Desktop-only idle prefetch after initial paint so opening Docs is instant (<16ms)
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
+    const id = window.setTimeout(() => {
+      void loadProjectDocsDrawer();
+    }, 350);
+    return () => window.clearTimeout(id);
+  }, []);
 
   // Mount single `workbench-deep` chunk smoothly when user scrolls near below-the-fold
   useEffect(() => {
@@ -329,6 +342,7 @@ export function App() {
       'reliability-energy',
     ];
     const onKeyDown = (event: KeyboardEvent) => {
+      if (docsOpen) return;
       const action = resolveStudioShortcutAction(event, {
         viewCount: moduleOrder.length,
         shortcutsOpen,
@@ -358,7 +372,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNavigateModule, shortcutsOpen]);
+  }, [handleNavigateModule, shortcutsOpen, docsOpen]);
 
   const handleToggleFault = useCallback((faultId: FaultId) => {
     setActiveFaults((prev) => ({ ...prev, [faultId]: !prev[faultId] }));
@@ -609,7 +623,7 @@ export function App() {
             <span className="font-display text-sm font-bold tracking-tight text-[var(--ink)] whitespace-nowrap">
               AEROFORGE 3D
             </span>
-            <span className="rounded-[2px] border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--cobalt-bright)]">
+            <span className="hidden rounded-[2px] border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--cobalt-bright)] sm:inline-flex">
               v7.0
             </span>
             <span className="hidden items-center gap-1 rounded-[3px] border border-[var(--emerald)]/40 bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono-tech text-[8.5px] font-bold uppercase text-[var(--emerald-bright)] xl:inline-flex whitespace-nowrap">
@@ -713,9 +727,32 @@ export function App() {
 
           <button
             type="button"
+            data-testid="project-docs-launcher"
+            onMouseEnter={() => {
+              void loadProjectDocsDrawer();
+            }}
+            onFocus={() => {
+              void loadProjectDocsDrawer();
+            }}
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: true } }),
+              );
+              setDocsOpen(true);
+            }}
+            aria-label={lang === 'vi' ? 'Mở Tài Liệu Dự Án & Kiến Trúc' : 'Open Project Docs & Architecture'}
+            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--cyan)]/60 bg-[var(--cyan-soft)] px-2 py-1 font-mono-tech text-[10px] font-bold text-[var(--cyan-bright)] transition-colors hover:border-[var(--cyan)] hover:bg-[var(--cyan)] hover:text-[#061320] cursor-pointer whitespace-nowrap"
+          >
+            <BookDocsIcon className="h-3 w-3 shrink-0" />
+            <span className="sm:hidden">{lang === 'vi' ? 'Tài Liệu' : 'Docs'}</span>
+            <span className="hidden sm:inline">{lang === 'vi' ? 'Tài Liệu Dự Án' : 'Docs & Tech'}</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="open-license-modal-btn"
             onClick={() => setLicenseModalOpen(true)}
-            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--cobalt)] bg-[var(--cobalt)] px-2.5 py-1 font-mono-tech text-[10px] font-bold text-[var(--on-cobalt)] hover:opacity-95 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--cobalt)] bg-[var(--cobalt)] px-2 py-1 font-mono-tech text-[10px] font-bold text-[var(--on-cobalt)] hover:opacity-95 sm:px-2.5 cursor-pointer whitespace-nowrap"
           >
             <KeyEnterpriseIcon className="h-3 w-3" />
             <span>{t.enterpriseBtn}</span>
@@ -1099,6 +1136,17 @@ export function App() {
             open={licenseModalOpen}
             lang={lang}
             onClose={() => setLicenseModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Interactive Engineering Dossier & 4-File Markdown Docs Reader */}
+      {docsOpen && (
+        <Suspense fallback={null}>
+          <ProjectDocsDrawer
+            open={docsOpen}
+            lang={lang}
+            onClose={() => setDocsOpen(false)}
           />
         </Suspense>
       )}

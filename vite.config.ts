@@ -27,7 +27,10 @@ export default defineConfig({
             n.includes('/src/graphics/') ||
             n.includes('/src/scene/') ||
             n.includes('/src/engines/factoryLiveSimulation') ||
-            n.includes('/src/engines/livingActivityDirector')
+            n.includes('/src/engines/livingActivityDirector') ||
+            n.includes('/src/data/i18n') ||
+            n.includes('/src/engines/gcodeSequencerEngine') ||
+            n.includes('/src/utils/exportDossier')
           ) {
             return 'graphics-aaa';
           }
