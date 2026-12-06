@@ -30,6 +30,9 @@ export default defineConfig({
           ) {
             return 'graphics-aaa';
           }
+          if (n.includes('/src/tools/')) {
+            return 'shader-inspector';
+          }
           if (
             n.includes('/src/components/BelowFoldWorkbench') ||
             n.includes('/src/components/GCodeSequencerPanel') ||

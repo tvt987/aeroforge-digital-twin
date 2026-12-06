@@ -187,10 +187,22 @@ export function FactoryTwinStage3D({
   const hoverPinSubRef = useRef<HTMLSpanElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
-  // Interactive Floor & Inspector State (Vision PIP starts CLOSED on Hero arrival!)
+  // Interactive Floor & Inspector State (Vision PIP & Shader Inspector start CLOSED on Hero arrival!)
   const [floorMode, setFloorMode] = useState<InteractiveFloorMode>('inspect');
   const [selectedMachine, setSelectedMachine] = useState<InspectableMachineId | null>(null);
   const [visionPipOpen, setVisionPipOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorRef = useRef<{
+    recordFrame: (ms: number) => void;
+    unmountHud: () => void;
+    mountHud: (el: HTMLElement) => HTMLElement | null;
+    dispose: () => void;
+  } | null>(null);
+  const stageHandlesRef = useRef<{
+    scene: THREE.Scene;
+    renderer: THREE.WebGLRenderer;
+    keyLight: THREE.DirectionalLight;
+  } | null>(null);
 
   // Pure deterministic live factory simulation ref
   const simRef = useRef<FactorySimulationState | null>(null);
@@ -377,6 +389,36 @@ export function FactoryTwinStage3D({
     camControlRef.current.isUserOrbiting = false;
   }, [onSelectCameraPreset]);
 
+  const handleToggleShaderInspector = useCallback(async () => {
+    const container = containerRef.current;
+    const handles = stageHandlesRef.current;
+    if (!container || !handles) return;
+
+    if (inspectorRef.current) {
+      if (inspectorOpen) {
+        inspectorRef.current.unmountHud();
+        setInspectorOpen(false);
+      } else {
+        inspectorRef.current.mountHud(container);
+        setInspectorOpen(true);
+      }
+      return;
+    }
+
+    const { LiveShaderMaterialInspector } = await import('../tools/liveShaderMaterialInspector');
+    if (!containerRef.current || !stageHandlesRef.current) return;
+    const inst = new LiveShaderMaterialInspector({
+      scene: stageHandlesRef.current.scene,
+      renderer: stageHandlesRef.current.renderer,
+      sunLight: stageHandlesRef.current.keyLight,
+      hudOffsetBottomPx: 46,
+      createNormalsMaterial: () => new THREE.MeshNormalMaterial(),
+    });
+    inst.mountHud(containerRef.current);
+    inspectorRef.current = inst;
+    setInspectorOpen(true);
+  }, [inspectorOpen]);
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -391,6 +433,7 @@ export function FactoryTwinStage3D({
     camera.position.copy(camControlRef.current.targetPos);
     camera.lookAt(camControlRef.current.targetLook);
 
+    let cachedRect: DOMRect | null = null;
     let runtime: StudioStageRuntime;
     try {
       runtime = new StudioStageRuntime({
@@ -398,15 +441,18 @@ export function FactoryTwinStage3D({
         scene,
         camera,
         hasRaycast: true,
-        enablePostBloomOnHighGpu: true,
-        bloomOptions: { strength: 0.24, radius: 0.4, threshold: 1.08, resolutionScale: 0.5 },
+        enablePostBloomOnHighGpu: false,
         swiftshaderMaxDpr: 1.0,
         swiftshaderMinFrameIntervalMs: 140,
+        onResize: () => {
+          cachedRect = null;
+        },
         onHudMetrics: (fps, workMs, tier) => {
           if (fpsBadgeTextRef.current) {
             const tierTag = tier === 'balanced-swiftshader' ? 'SW' : 'GPU';
             fpsBadgeTextRef.current.textContent = `${fps} FPS · ${workMs.toFixed(1)}ms | ${tierTag}`;
           }
+          inspectorRef.current?.recordFrame(workMs);
         },
       });
     } catch {
@@ -416,7 +462,7 @@ export function FactoryTwinStage3D({
 
     const { renderer, registry } = runtime;
     const isSwiftShader = runtime.renderTier === 'balanced-swiftshader';
-    const anisotropy = isSwiftShader ? 1 : 8;
+    const anisotropy = isSwiftShader ? 1 : 4;
 
     // 1. Procedural PMREM Studio IBL Rigs (Halogen Bay / Daylight D65 / FLIR Thermal)
     const pmremHalogen = registry.track(new WarmHalogenBayPMREM(renderer));
@@ -435,7 +481,7 @@ export function FactoryTwinStage3D({
     const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.65);
     keyLight.position.set(6.5, 12.2, 7.8);
     keyLight.castShadow = true;
-    const shadowSize = isSwiftShader ? 512 : 2048;
+    const shadowSize = isSwiftShader ? 512 : runtime.tierProfile.shadowMapSize;
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 1.0;
     keyLight.shadow.camera.far = 30.0;
@@ -454,6 +500,8 @@ export function FactoryTwinStage3D({
     const plasmaRimLight = new THREE.DirectionalLight(0x52b6ff, 1.15);
     plasmaRimLight.position.set(-8.2, 6.8, -5.8);
     scene.add(plasmaRimLight);
+
+    stageHandlesRef.current = { scene, renderer, keyLight };
 
     // 3. Wave 11 Procedural PBR Material Kit (7 PBR stacks + 7 Live Custom GLSL Shaders!)
     const mats: AeroForgeMaterialKit = createAeroForgeMaterialKit(registry, isSwiftShader);
@@ -1136,12 +1184,15 @@ export function FactoryTwinStage3D({
     let pointerDownY = 0;
     let lastX = 0;
     let lastY = 0;
+    let lastRaycastMs = 0;
     let localHoveredMachine: InspectableMachineId | null = null;
+    let prevHoveredMachine: InspectableMachineId | null = null;
+    const orbitScratchVec = new THREE.Vector3();
 
     const updateNdc = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const rect = cachedRect ?? (cachedRect = renderer.domElement.getBoundingClientRect());
+      pointerNdc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
     };
 
     const raycastMachine = (): InspectableMachineId | null => {
@@ -1157,19 +1208,17 @@ export function FactoryTwinStage3D({
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       isDragging = true;
+      cachedRect = renderer.domElement.getBoundingClientRect();
       pointerDownX = e.clientX;
       pointerDownY = e.clientY;
       lastX = e.clientX;
       lastY = e.clientY;
-      const offset = camera.position.clone().sub(camControlRef.current.currentLook);
-      camControlRef.current.spherical.setFromVector3(offset);
+      orbitScratchVec.copy(camera.position).sub(camControlRef.current.currentLook);
+      camControlRef.current.spherical.setFromVector3(orbitScratchVec);
       renderer.domElement.setPointerCapture(e.pointerId);
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      updateNdc(e);
-      const mode = stateRef.current.floorMode;
-
       if (isDragging) {
         const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
         if (moveDist > 4) {
@@ -1179,9 +1228,8 @@ export function FactoryTwinStage3D({
           const sp = camControlRef.current.spherical;
           sp.theta -= dx * 0.0062;
           sp.phi = Math.min(Math.PI * 0.46, Math.max(0.18, sp.phi - dy * 0.0052));
-          camera.position
-            .copy(camControlRef.current.currentLook)
-            .add(new THREE.Vector3().setFromSpherical(sp));
+          orbitScratchVec.setFromSpherical(sp);
+          camera.position.copy(camControlRef.current.currentLook).add(orbitScratchVec);
           camera.lookAt(camControlRef.current.currentLook);
         }
         lastX = e.clientX;
@@ -1189,13 +1237,26 @@ export function FactoryTwinStage3D({
         return;
       }
 
+      const nowMs = performance.now();
+      if (nowMs - lastRaycastMs < 46) {
+        return;
+      }
+      lastRaycastMs = nowMs;
+
+      updateNdc(e);
+      const mode = stateRef.current.floorMode;
+
       if (mode === 'inspect') {
         obstacleGhost.visible = false;
         const hitId = raycastMachine();
         localHoveredMachine = hitId;
-        renderer.domElement.style.cursor = hitId ? 'pointer' : 'grab';
+        if (hitId !== prevHoveredMachine) {
+          prevHoveredMachine = hitId;
+          renderer.domElement.style.cursor = hitId ? 'pointer' : 'grab';
+        }
       } else if (mode === 'obstacle') {
         localHoveredMachine = null;
+        prevHoveredMachine = null;
         raycaster.setFromCamera(pointerNdc, camera);
         const sim = simRef.current;
         if (sim && raycaster.ray.intersectPlane(floorPlane, rayHitPoint)) {
@@ -1216,6 +1277,7 @@ export function FactoryTwinStage3D({
       } else {
         obstacleGhost.visible = false;
         localHoveredMachine = null;
+        prevHoveredMachine = null;
         renderer.domElement.style.cursor = 'crosshair';
       }
     };
@@ -1389,6 +1451,10 @@ export function FactoryTwinStage3D({
       cnc.spindleHeadGroup.position.set(jitterX, 1.7 - sim.cncSpindlePlunge01 * 0.24, jitterZ);
       cnc.spindleRotor.rotation.y += simDt * (sim.cncCuttingActive ? 26.0 : 5.0);
       cnc.rotaryTable.rotation.y += simDt * (sim.cncCuttingActive ? 2.2 : 0.25);
+      cnc.impellerGroup.rotation.y += simDt * (sim.cncCuttingActive ? 5.8 : 1.15);
+      cnc.impellerGroup.rotation.z = Math.sin(elapsed * 1.65) * ((s.cutawayActive || s.thermalMode) ? 0.14 : 0.05);
+      cnc.impellerCutMat.color.setHex(s.thermalMode || sim.cncCuttingActive ? 0xf97316 : 0x38bdf8);
+      cnc.impellerCutMat.opacity = (s.cutawayActive || s.thermalMode) ? 0.96 : 0.72;
       atcStation.carouselWheel.rotation.z += simDt * 0.18;
       bayEnclosure.hoistTrolley.position.x = -0.6 + Math.sin(elapsed * 0.22) * 1.4;
 
@@ -1665,9 +1731,12 @@ export function FactoryTwinStage3D({
       const bearingT = s.telemetry.bearingTempC;
       const weldT = showWeld || sim.cncCuttingActive ? 130 : 70;
 
-      for (const vm of bayEnclosure.volumetricMats) {
-        vm.opacity = isThermal ? 0.0 : s.bayLightingMode === 'daylight' ? 0.015 : 0.036;
-      }
+      bayEnclosure.volumetricShaftMat.uniforms.uTime.value = elapsed;
+      bayEnclosure.volumetricShaftMat.uniforms.uOpacity.value = isThermal
+        ? 0.0
+        : s.bayLightingMode === 'daylight'
+          ? 0.048
+          : 0.11;
 
       for (const item of mats.trackedMaterials) {
         if (isThermal) {
@@ -1719,6 +1788,9 @@ export function FactoryTwinStage3D({
     return () => {
       lightingHandlerRef.current = null;
       zoomHandlerRef.current = null;
+      stageHandlesRef.current = null;
+      inspectorRef.current?.dispose();
+      inspectorRef.current = null;
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -1906,6 +1978,20 @@ export function FactoryTwinStage3D({
               -
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="stage-shader-inspector-btn"
+            aria-pressed={inspectorOpen}
+            onClick={handleToggleShaderInspector}
+            className={`hidden rounded-[4px] border px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors sm:inline-flex cursor-pointer ${
+              inspectorOpen
+                ? 'border-[#38bdf8] bg-[#38bdf8] text-[#061320]'
+                : 'border-white/15 bg-[#14171d]/92 text-[#d1d5db] hover:border-[#38bdf8]/70 hover:text-white'
+            }`}
+          >
+            {lang === 'vi' ? 'Shader' : 'Shader'}
+          </button>
 
           <div
             data-testid="stage-fps-pill"

@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   CAMERA_PRESETS,
   IK_TARGET_PRESETS,
@@ -78,7 +88,7 @@ type ScadaModuleId =
 
 function WorkbenchLoadingBand({ lang }: { lang: Lang }) {
   return (
-    <div className="flex min-h-[160px] items-center justify-center border-t border-[var(--border)] bg-[var(--bg-subtle)] p-6 font-mono-tech text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
+    <div className="flex min-h-[420px] items-center justify-center border-t border-[var(--border)] bg-[var(--bg-subtle)] p-6 font-mono-tech text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
       {lang === 'vi'
         ? 'ĐANG NẠP PHÒNG THÍ NGHIỆM SCADA & AI BẢO TRÌ...'
         : 'LOADING SCADA ANALYTICS & PREDICTIVE AI WORKBENCH...'}
@@ -155,6 +165,14 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('tvt:pause-bg-webgl', {
+        detail: { paused: licenseModalOpen || shortcutsOpen },
+      }),
+    );
+  }, [licenseModalOpen, shortcutsOpen]);
 
   // Mount single `workbench-deep` chunk smoothly when user scrolls near below-the-fold
   useEffect(() => {
@@ -255,13 +273,14 @@ export function App() {
     (activeFaults['spindle-overheat'] ? 24 : 0) +
     (activeFaults['bearing-crack'] ? 18 : 0);
 
+  const deferredEnergyInput = useDeferredValue(energyInput);
   const energyResult = useMemo(
     () =>
       computeEnergyOptimization({
-        ...energyInput,
+        ...deferredEnergyInput,
         activeFaultPenaltyKw: faultEnergyPenaltyKw,
       }),
-    [energyInput, faultEnergyPenaltyKw],
+    [deferredEnergyInput, faultEnergyPenaltyKw],
   );
 
   const handleSelectLighting = useCallback((nextMode: BayLightingMode) => {
@@ -367,9 +386,11 @@ export function App() {
   }, []);
 
   const handleJointChange = useCallback((key: keyof JointAnglesDeg, value: number) => {
-    setActiveIkPreset(null);
-    setManualWelding(false);
-    setManualAngles((prev) => ({ ...prev, [key]: value }));
+    startTransition(() => {
+      setActiveIkPreset(null);
+      setManualWelding(false);
+    });
+    setManualAngles((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));
   }, []);
 
   const handleSelectIkPreset = useCallback((presetId: IkPresetId) => {
@@ -589,7 +610,7 @@ export function App() {
               AEROFORGE 3D
             </span>
             <span className="rounded-[2px] border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-1.5 py-0.5 font-mono-tech text-[9px] font-bold uppercase text-[var(--cobalt-bright)]">
-              v6.0
+              v7.0
             </span>
             <span className="hidden items-center gap-1 rounded-[3px] border border-[var(--emerald)]/40 bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono-tech text-[8.5px] font-bold uppercase text-[var(--emerald-bright)] xl:inline-flex whitespace-nowrap">
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--emerald-bright)]" />
@@ -1000,7 +1021,11 @@ export function App() {
               workOrders={workOrders}
               energyInput={energyInput}
               energyResult={energyResult}
-              onEnergyChange={(patch) => setEnergyInput((prev) => ({ ...prev, ...patch }))}
+              onEnergyChange={(patch) =>
+                startTransition(() => {
+                  setEnergyInput((prev) => ({ ...prev, ...patch }));
+                })
+              }
               onSpcSummaryChange={setSpcSummary}
               onLineSummaryChange={setLineSummary}
               onReliabilitySummaryChange={setReliabilitySummary}

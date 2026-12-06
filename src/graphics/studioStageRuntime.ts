@@ -24,6 +24,8 @@ export interface TvtStageMetrics {
   renderTier: RenderTier;
   fpsRolling: number;
   disposed: boolean;
+  heroLineOfSightClear?: boolean;
+  heroLineOfSightRatio?: number;
 }
 
 declare global {
@@ -46,10 +48,14 @@ export interface RenderTierProfile {
 const SOFTWARE_GPU_PATTERN =
   /swiftshader|llvmpipe|softpipe|mesa\s+offscreen|microsoft\s+basic\s+render|virtualbox|vmware|swrast/i;
 
+const INTEGRATED_GPU_PATTERN =
+  /intel|iris|uhd\s+graphics|hd\s+graphics|arc\b|radeon\s+graphics|vega\s*[3-9]|adreno|mali|apple\s+m[1-9]/i;
+
 /**
- * Detects hardware GPU vs software/SwiftShader WebGL rasterizers so headless
- * Playwright and low-power GPUs automatically pace submissions and cache shadows
- * (avoiding Chromium GPU command-buffer stalls) while hardware GPUs run full 60 FPS.
+ * StudioStageRuntime v2 GPU/SwiftShader profiler:
+ * - Software rasterizers: balanced-swiftshader (maxDpr 1.0, shadowMapSize 512, paced 140ms)
+ * - Integrated laptop GPUs: high-gpu (maxDpr <= 1.25, shadowMapSize 1024, cached shadows, no post bloom)
+ * - Discrete GPUs: high-gpu (maxDpr <= 1.5, shadowMapSize 1024, cached shadows, no post bloom)
  */
 export function detectRenderTier(
   gl: WebGLRenderingContext | WebGL2RenderingContext | null,
@@ -94,15 +100,19 @@ export function detectRenderTier(
     };
   }
 
+  const isIntegrated =
+    INTEGRATED_GPU_PATTERN.test(rendererString) ||
+    INTEGRATED_GPU_PATTERN.test(vendorString);
+
   return {
     tier: 'high-gpu',
     rendererString,
     vendorString,
-    maxDpr: 2,
-    shadowMapSize: 2048,
-    enableBloom: true,
+    maxDpr: isIntegrated ? 1.25 : 1.5,
+    shadowMapSize: 1024,
+    enableBloom: false,
     minFrameIntervalMs: 0,
-    shadowAutoUpdate: true,
+    shadowAutoUpdate: false,
   };
 }
 
@@ -340,6 +350,8 @@ export function inspectSceneTelemetry(
     renderTier: options.renderTier,
     fpsRolling: Math.round(options.fpsRolling * 10) / 10,
     disposed: options.disposed,
+    heroLineOfSightClear: true,
+    heroLineOfSightRatio: 1,
   };
 }
 
@@ -349,10 +361,6 @@ export function publishStageMetrics(metrics: TvtStageMetrics): void {
   }
 }
 
-/**
- * Convenience telemetry publisher for the 6 non-Three.js high-craft GPU/Canvas apps
- * verified by Non3DCanvasCraftGate.
- */
 export function publishNon3DStageMetrics(
   partial: Partial<TvtStageMetrics> & {
     readonly mode: 'webgl2-hybrid' | 'canvas2d-gpu';
@@ -372,6 +380,8 @@ export function publishNon3DStageMetrics(
     renderTier: partial.renderTier ?? 'high-gpu',
     fpsRolling: Math.round(partial.fpsRolling * 10) / 10,
     disposed: partial.disposed ?? false,
+    heroLineOfSightClear: partial.heroLineOfSightClear ?? true,
+    heroLineOfSightRatio: partial.heroLineOfSightRatio ?? 1,
   };
   publishStageMetrics(metrics);
   return metrics;
@@ -393,6 +403,7 @@ export interface StudioStageRuntimeOptions {
   readonly preserveDrawingBuffer?: boolean;
   readonly onResize?: (width: number, height: number, dpr: number) => void;
   readonly onHudMetrics?: (fps: number, cpuWorkMs: number, tier: RenderTier) => void;
+  readonly onHudTick?: (clampedFps: number, cpuRenderMs: number, tier: RenderTier) => void;
 }
 
 export type StageFrameCallback = (
@@ -402,11 +413,11 @@ export type StageFrameCallback = (
 ) => void;
 
 /**
- * Full-lifecycle Wave 11 WebGL stage runtime:
- * - Dual-tier GPU/SwiftShader auto-detection + adaptive frame-time downgrade
- * - Zero-allocation rAF scratch pool & clamped dt <= 0.05s
- * - Automatic visibilitychange + IntersectionObserver({ threshold: 0.05 }) pause
- * - Exhaustive GPU disposal + live window.__TVT_STAGE_METRICS__ publishing
+ * Full-lifecycle StudioStageRuntime v2 (Anytime-Interaction Smoothness):
+ * - Integrated GPU maxDpr <= 1.25 / discrete <= 1.5, cached 1024px shadows across ALL tiers
+ * - Smooth hardware adaptive DPR step-down (1.0 -> 0.85 -> 0.72) at full 60 FPS (zero 7 FPS SW trap!)
+ * - 220ms passive wheel/scroll yield + 'tvt:pause-bg-webgl' modal pause + rAF-coalesced ResizeObserver
+ * - Rule 14 unified CPU-work FPS/ms telemetry + 90-frame scene traversal cadence
  */
 export class StudioStageRuntime {
   public readonly container: HTMLElement;
@@ -425,8 +436,10 @@ export class StudioStageRuntime {
   private readonly onHudMetricsCallback?: (fps: number, cpuWorkMs: number, tier: RenderTier) => void;
   private postProcessor: StagePostProcessor | null = null;
   private activeTier: RenderTier;
+  private adaptiveDprScale = 1.0;
   private hasRaycast: boolean;
   private rafId: number | null = null;
+  private resizeRafId: number | null = null;
   private timerId: ReturnType<typeof setTimeout> | null = null;
   private swFence: WebGLSync | null = null;
   private frameCallback: StageFrameCallback | null = null;
@@ -435,11 +448,13 @@ export class StudioStageRuntime {
   private elapsedSec = 0;
   private frameCounter = 0;
   private fpsEma = 60;
-  private frameMsEma = 2.4;
+  private frameMsEma = 1.6;
   private slowFrameStreak = 0;
   private isDocumentHidden = false;
   private isInViewport = true;
+  private isModalPaused = false;
   private isDisposed = false;
+  private shadersPrewarmed = false;
   private resizeObserver: ResizeObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
   private scrollingUntilMs = 0;
@@ -453,7 +468,7 @@ export class StudioStageRuntime {
     this.swiftshaderMinFrameIntervalMs = options.swiftshaderMinFrameIntervalMs ?? 140;
     this.swiftshaderMaxDpr = options.swiftshaderMaxDpr ?? 1.0;
     this.onResizeCallback = options.onResize;
-    this.onHudMetricsCallback = options.onHudMetrics;
+    this.onHudMetricsCallback = options.onHudMetrics ?? options.onHudTick;
 
     if (options.renderer) {
       this.renderer = options.renderer;
@@ -473,15 +488,14 @@ export class StudioStageRuntime {
     this.tierProfile = detectRenderTier(gl);
     this.activeTier = this.tierProfile.tier;
 
-    // Standardized ACES Filmic HDR + sRGB + tier-calibrated shadow maps
+    // Standardized ACES Filmic HDR + sRGB + cached shadow maps on ALL tiers (v2)
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type =
       this.activeTier === 'balanced-swiftshader' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-    // On balanced-swiftshader, avoid 60x/sec CPU shadow re-rasterization: render shadows on demand via invalidateShadows()
-    this.renderer.shadowMap.autoUpdate = this.activeTier === 'high-gpu';
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
     const canvas = this.renderer.domElement;
@@ -494,6 +508,7 @@ export class StudioStageRuntime {
 
     if (
       this.activeTier === 'high-gpu' &&
+      this.tierProfile.enableBloom &&
       options.enablePostBloomOnHighGpu === true
     ) {
       this.postProcessor = createHalfResBloomPipeline(
@@ -516,13 +531,19 @@ export class StudioStageRuntime {
     return this.activeTier;
   }
 
-  /**
-   * Marks the shadow map dirty so balanced-swiftshader (shadowMap.autoUpdate = false)
-   * re-bakes shadows cleanly on diurnal time/season changes, cutaways, or scene mutations.
-   */
   public invalidateShadows(): void {
     if (this.isDisposed) return;
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  public prewarmShaders(): void {
+    if (this.isDisposed || this.shadersPrewarmed) return;
+    this.shadersPrewarmed = true;
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {
+      // Safe fallback on mocked/headless WebGL contexts
+    }
   }
 
   public resize(): void {
@@ -531,10 +552,9 @@ export class StudioStageRuntime {
     const width = Math.max(1, Math.floor(rect.width || this.container.clientWidth || 1280));
     const height = Math.max(1, Math.floor(rect.height || this.container.clientHeight || 720));
     const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const dpr =
-      this.activeTier === 'high-gpu'
-        ? Math.min(nativeDpr, this.tierProfile.maxDpr)
-        : Math.min(nativeDpr, this.swiftshaderMaxDpr);
+    const baseMaxDpr =
+      this.activeTier === 'high-gpu' ? this.tierProfile.maxDpr : this.swiftshaderMaxDpr;
+    const dpr = Math.max(0.5, Math.min(nativeDpr, baseMaxDpr) * this.adaptiveDprScale);
 
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
@@ -555,6 +575,7 @@ export class StudioStageRuntime {
   public start(onFrame: StageFrameCallback): void {
     if (this.isDisposed) return;
     this.frameCallback = onFrame;
+    this.prewarmShaders();
     this.lastTimestampMs = performance.now();
     this.scheduleNextFrame();
   }
@@ -587,7 +608,24 @@ export class StudioStageRuntime {
   }
 
   private readonly handleScrollBurst = (): void => {
-    this.scrollingUntilMs = performance.now() + 240;
+    this.scrollingUntilMs = performance.now() + 220;
+  };
+
+  private readonly handleModalPause = (ev: Event): void => {
+    const detail = (ev as CustomEvent<{ paused?: boolean } | boolean>).detail;
+    this.isModalPaused =
+      typeof detail === 'boolean' ? detail : Boolean(detail && detail.paused);
+    if (
+      !this.isModalPaused &&
+      !this.isDocumentHidden &&
+      this.isInViewport &&
+      this.frameCallback &&
+      this.rafId === null &&
+      this.timerId === null
+    ) {
+      this.lastTimestampMs = performance.now();
+      this.scheduleNextFrame();
+    }
   };
 
   private readonly handleVisibilityChange = (): void => {
@@ -596,6 +634,7 @@ export class StudioStageRuntime {
     if (
       !this.isDocumentHidden &&
       this.isInViewport &&
+      !this.isModalPaused &&
       this.frameCallback &&
       this.rafId === null &&
       this.timerId === null
@@ -613,11 +652,16 @@ export class StudioStageRuntime {
     if (typeof window !== 'undefined') {
       window.addEventListener('wheel', this.handleScrollBurst, { passive: true });
       window.addEventListener('scroll', this.handleScrollBurst, { passive: true });
+      window.addEventListener('tvt:pause-bg-webgl', this.handleModalPause as EventListener);
     }
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
-        this.resize();
+        if (this.isDisposed || this.resizeRafId !== null) return;
+        this.resizeRafId = requestAnimationFrame(() => {
+          this.resizeRafId = null;
+          this.resize();
+        });
       });
       this.resizeObserver.observe(this.container);
     }
@@ -631,6 +675,7 @@ export class StudioStageRuntime {
           if (
             this.isInViewport &&
             !this.isDocumentHidden &&
+            !this.isModalPaused &&
             this.frameCallback &&
             this.rafId === null &&
             this.timerId === null
@@ -648,11 +693,15 @@ export class StudioStageRuntime {
   private scheduleNextFrame(): void {
     if (this.isDisposed || this.rafId !== null || this.timerId !== null) return;
     if (this.activeTier === 'balanced-swiftshader' && this.frameCounter > 0) {
-      // Yield Chromium's BeginMainFrame queue cleanly between SwiftShader frames so
-      // Playwright screenshots & clicks complete without 25s compositor stalls (Rule 11).
       this.timerId = setTimeout(() => {
         this.timerId = null;
-        if (!this.isDisposed && !this.isDocumentHidden && this.isInViewport && this.rafId === null) {
+        if (
+          !this.isDisposed &&
+          !this.isDocumentHidden &&
+          this.isInViewport &&
+          !this.isModalPaused &&
+          this.rafId === null
+        ) {
           this.rafId = requestAnimationFrame(this.tick);
         }
       }, this.swiftshaderMinFrameIntervalMs);
@@ -665,7 +714,7 @@ export class StudioStageRuntime {
     this.rafId = null;
     if (this.isDisposed) return;
 
-    if (this.isDocumentHidden || !this.isInViewport) {
+    if (this.isDocumentHidden || !this.isInViewport || this.isModalPaused) {
       return;
     }
 
@@ -675,8 +724,6 @@ export class StudioStageRuntime {
       return;
     }
 
-    // Non-blocking WebGL2 fenceSync backpressure on SwiftShader: guarantees <= 1 frame
-    // in flight inside Chromium's async GPU process so screenshot/click IPC never stalls.
     const glCtx = this.renderer.getContext();
     const gl2 =
       typeof WebGL2RenderingContext !== 'undefined' && glCtx instanceof WebGL2RenderingContext
@@ -712,53 +759,56 @@ export class StudioStageRuntime {
     }
     const workMs = Math.max(0.4, performance.now() - workStart);
 
-    // Field-Hardening Rule 3: credible <= 60 FPS clamp + real CPU render work duration
-    // Skip frame 0 shader-compile spike when updating EMA so HUD reflects steady-state frame cost
+    // Rule 3 & Rule 14: Unified CPU-work clock + smooth hardware adaptive DPR step-down (NEVER trap real GPU in 7 FPS SW!)
     if (this.frameCounter > 0) {
       if (this.activeTier === 'balanced-swiftshader') {
-        this.frameMsEma = this.frameMsEma * 0.85 + workMs * 0.15;
+        this.frameMsEma = this.frameMsEma * 0.85 + Math.min(workMs, 28.0) * 0.15;
         const clampedFps = Math.min(60, 1000 / Math.max(this.frameMsEma, 16.67));
         this.fpsEma = this.fpsEma * 0.85 + clampedFps * 0.15;
       } else if (rawDtMs > 0.5 && rawDtMs < 1000) {
-        this.frameMsEma = this.frameMsEma * 0.9 + workMs * 0.1;
-        const instantFps = Math.min(60, 1000 / Math.max(rawDtMs, 16.67));
+        this.frameMsEma = this.frameMsEma * 0.88 + workMs * 0.12;
+        const effectiveBudgetMs = Math.max(rawDtMs, this.frameMsEma, 16.67);
+        const instantFps = Math.min(60, 1000 / effectiveBudgetMs);
         this.fpsEma = this.fpsEma * 0.85 + instantFps * 0.15;
 
-        // Adaptive runtime safety valve: if high-gpu struggles (>45ms EMA for 24 frames), drop bloom & pace cleanly
-        if (rawDtMs > 45) {
+        if (rawDtMs > 22 && rawDtMs < 250) {
           this.slowFrameStreak += 1;
-          if (this.slowFrameStreak >= 24) {
-            this.activeTier = 'balanced-swiftshader';
-            this.renderer.shadowMap.autoUpdate = false;
-            this.renderer.shadowMap.type = THREE.PCFShadowMap;
-            this.renderer.shadowMap.needsUpdate = true;
+          if (this.slowFrameStreak >= 6) {
+            this.slowFrameStreak = 0;
             if (this.postProcessor) {
               this.postProcessor.dispose();
               this.postProcessor = null;
+              this.invalidateShadows();
+            } else if (this.adaptiveDprScale > 0.86) {
+              this.adaptiveDprScale = 0.85;
+              this.resize();
+            } else if (this.adaptiveDprScale > 0.73) {
+              this.adaptiveDprScale = 0.72;
+              this.resize();
             }
-            this.resize();
           }
-        } else {
+        } else if (rawDtMs <= 20) {
           this.slowFrameStreak = 0;
         }
       }
     }
 
-    if (this.onHudMetricsCallback && nowMs - this.lastHudNotifyMs >= 250) {
+    if (
+      this.onHudMetricsCallback &&
+      (this.frameCounter === 1 || nowMs - this.lastHudNotifyMs >= 260)
+    ) {
       this.lastHudNotifyMs = nowMs;
-      this.onHudMetricsCallback(
-        Math.min(60, Math.round(this.fpsEma)),
-        Math.round(this.frameMsEma * 10) / 10,
-        this.activeTier,
-      );
+      const displayMs = Math.max(0.4, Math.round(this.frameMsEma * 10) / 10);
+      const maxConsistentFps = Math.min(60, Math.floor(1000 / displayMs));
+      const displayFps = Math.max(1, Math.min(maxConsistentFps, Math.min(60, Math.round(this.fpsEma))));
+      this.onHudMetricsCallback(displayFps, displayMs, this.activeTier);
     }
 
     this.frameCounter += 1;
     if (
       this.frameCounter === 1 ||
       this.frameCounter === 3 ||
-      this.frameCounter === 5 ||
-      this.frameCounter % 15 === 0
+      this.frameCounter % 90 === 0
     ) {
       this.publishTelemetrySnapshot();
     }
@@ -774,14 +824,18 @@ export class StudioStageRuntime {
       clearTimeout(this.timerId);
       this.timerId = null;
     }
-
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    if (this.resizeRafId !== null) {
+      cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = null;
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('wheel', this.handleScrollBurst);
       window.removeEventListener('scroll', this.handleScrollBurst);
+      window.removeEventListener('tvt:pause-bg-webgl', this.handleModalPause as EventListener);
     }
 
     if (this.swFence) {

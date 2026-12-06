@@ -577,7 +577,7 @@ export function buildAerospaceFabBayEnclosure(
   registry: DisposableRegistry,
 ): {
   group: THREE.Group;
-  volumetricMats: THREE.MeshBasicMaterial[];
+  volumetricShaftMat: THREE.ShaderMaterial;
   hoistTrolley: THREE.Group;
 } {
   const group = new THREE.Group();
@@ -754,19 +754,55 @@ export function buildAerospaceFabBayEnclosure(
   hoistTrolley.add(winchDrum);
   group.add(hoistTrolley);
 
-  // 5. Overhead High-Bay 4000K Warm-Industrial LED Luminaire Bars (Instanced -> 3 draw calls!)
+  // 5. Overhead High-Bay 4000K Warm-Industrial LED Luminaire Bars + Soft Fresnel Volumetric Dust Shader
   const ledBarMat = registry.track(new THREE.MeshBasicMaterial({ color: 0xfff3dc }));
-  const volMat = registry.track(
-    new THREE.MeshBasicMaterial({
-      color: 0xffedd5,
+  const volumetricShaftMat = registry.track(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffe8c8) },
+        uOpacity: { value: 0.11 },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vWorldPos = worldPos.xyz;
+          mat3 normalMatW = mat3(modelMatrix * instanceMatrix);
+          vNormalW = normalize(normalMatW * normal);
+          vViewDirW = normalize(cameraPosition - worldPos.xyz);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        varying vec3 vWorldPos;
+        void main() {
+          float ndv = abs(dot(normalize(vNormalW), normalize(vViewDirW)));
+          float radialSoft = pow(clamp(ndv, 0.0, 1.0), 2.55);
+          float verticalFade = smoothstep(0.04, 0.46, vUv.y) * smoothstep(1.0, 0.85, vUv.y) * mix(0.28, 1.0, vUv.y);
+          float dust = 0.86 + 0.14 * sin(vWorldPos.y * 5.4 - uTime * 0.85 + sin(vWorldPos.x * 3.1 + vWorldPos.z * 2.7));
+          float alpha = uOpacity * radialSoft * verticalFade * dust;
+          if (alpha < 0.0015) discard;
+          gl_FragColor = vec4(uColor * alpha, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.036,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const volumetricMats: THREE.MeshBasicMaterial[] = [volMat];
+  volumetricShaftMat.userData.tvtCustomShader = 'VolumetricDustShaftGLSL';
   const luminairePositions: Array<[number, number, number]> = [
     [-2.4, 4.65, -0.9],
     [0.2, 4.65, 0.2],
@@ -776,11 +812,11 @@ export function buildAerospaceFabBayEnclosure(
   const housingGeo = registry.track(new THREE.BoxGeometry(1.45, 0.1, 0.34));
   const emitterGeo = registry.track(new THREE.PlaneGeometry(1.36, 0.26));
   emitterGeo.rotateX(Math.PI / 2);
-  const coneGeo = registry.track(new THREE.ConeGeometry(1.9, 4.2, 20, 1, true));
+  const coneGeo = registry.track(new THREE.ConeGeometry(1.85, 4.15, 28, 1, true));
 
   const housingInst = new THREE.InstancedMesh(housingGeo, mats.darkSteelMat, luminairePositions.length);
   const emitterInst = new THREE.InstancedMesh(emitterGeo, ledBarMat, luminairePositions.length);
-  const coneInst = new THREE.InstancedMesh(coneGeo, volMat, luminairePositions.length);
+  const coneInst = new THREE.InstancedMesh(coneGeo, volumetricShaftMat, luminairePositions.length);
 
   luminairePositions.forEach(([lx, ly, lz], idx) => {
     dummy.position.set(lx, ly, lz);
@@ -793,7 +829,7 @@ export function buildAerospaceFabBayEnclosure(
     dummy.updateMatrix();
     emitterInst.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(lx, ly - 2.18, lz);
+    dummy.position.set(lx, ly - 2.15, lz);
     dummy.updateMatrix();
     coneInst.setMatrixAt(idx, dummy.matrix);
   });
@@ -802,14 +838,28 @@ export function buildAerospaceFabBayEnclosure(
   coneInst.instanceMatrix.needsUpdate = true;
   group.add(housingInst, emitterInst, coneInst);
 
-  // 6. Overhead SCADA LED Telemetry Banner (Mounted cleanly between inner rear columns!)
+  // 6. Overhead SCADA LED Telemetry Banner (+1.2 m elevated above CNC heatsink/shroud — Rule 13!)
   const bannerMat = registry.track(new THREE.MeshBasicMaterial({ map: bannerTex }));
   const bannerBoard = new THREE.Mesh(
     registry.track(new THREE.PlaneGeometry(5.6, 0.86)),
     bannerMat,
   );
-  bannerBoard.position.set(0.0, 2.38, -3.74);
+  bannerBoard.position.set(0.0, 3.58, -3.72);
   group.add(bannerBoard);
+
+  const bannerFrame = new THREE.Mesh(
+    registry.track(new THREE.BoxGeometry(5.68, 0.92, 0.06)),
+    mats.darkSteelMat,
+  );
+  bannerFrame.position.set(0.0, 3.58, -3.76);
+  group.add(bannerFrame);
+
+  const hangerGeo = registry.track(new THREE.BoxGeometry(0.06, 0.98, 0.06));
+  for (const hx of [-2.15, 2.15]) {
+    const hanger = new THREE.Mesh(hangerGeo, mats.brushedAlumMat);
+    hanger.position.set(hx, 4.46, -3.76);
+    group.add(hanger);
+  }
 
   // 7. Translucent Polycarbonate Safety Enclosure Bollards + Volumetric Fresnel Light Curtain
   const bollardPositions: Array<[number, number]> = [
@@ -858,7 +908,7 @@ export function buildAerospaceFabBayEnclosure(
   leftBarrier.position.set(-2.85, 0.52, -0.84);
   group.add(leftBarrier);
 
-  return { group, volumetricMats, hoistTrolley };
+  return { group, volumetricShaftMat, hoistTrolley };
 }
 
 /**
@@ -1746,6 +1796,74 @@ export function buildSculptedCncCenter(
   jawInst.instanceMatrix.needsUpdate = true;
   cncChuckBase.add(jawInst);
 
+  // 5-Axis Sculpted Titanium Blisk / Centrifugal Impeller Cutaway (Hero centerpiece inside CNC Cutaway!)
+  const impellerGroup = new THREE.Group();
+  impellerGroup.position.set(0, 0.91, 0);
+  cncChuckBase.add(impellerGroup);
+
+  const impHubProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.21, 0.0),
+    new THREE.Vector2(0.19, 0.045),
+    new THREE.Vector2(0.125, 0.12),
+    new THREE.Vector2(0.072, 0.22),
+    new THREE.Vector2(0.036, 0.26),
+    new THREE.Vector2(0.0, 0.26),
+  ];
+  const impellerHub = new THREE.Mesh(
+    registry.track(normalizeBoxUvs(new THREE.LatheGeometry(impHubProfile, 24), 2.8)),
+    mats.brushedAlumMat,
+  );
+  impellerHub.castShadow = true;
+  impellerGroup.add(impellerHub);
+
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0.045, 0.02);
+  bladeShape.quadraticCurveTo(0.145, 0.03, 0.205, 0.055);
+  bladeShape.lineTo(0.185, 0.165);
+  bladeShape.quadraticCurveTo(0.115, 0.195, 0.052, 0.225);
+  bladeShape.closePath();
+  const bladeGeo = registry.track(
+    normalizeBoxUvs(
+      new THREE.ExtrudeGeometry(bladeShape, {
+        depth: 0.012,
+        bevelEnabled: true,
+        bevelThickness: 0.003,
+        bevelSize: 0.003,
+        bevelSegments: 1,
+      }),
+      3.2,
+    ),
+  );
+  bladeGeo.translate(0, 0, -0.006);
+  const bladeCount = 12;
+  const bladeInst = new THREE.InstancedMesh(bladeGeo, mats.brushedAlumMat, bladeCount);
+  for (let b = 0; b < bladeCount; b += 1) {
+    const theta = (b / bladeCount) * Math.PI * 2;
+    dummy.position.set(0, 0.01, 0);
+    dummy.rotation.set(0.28, theta, 0.16);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    bladeInst.setMatrixAt(b, dummy.matrix);
+  }
+  bladeInst.instanceMatrix.needsUpdate = true;
+  impellerGroup.add(bladeInst);
+
+  const impellerCutMat = registry.track(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  );
+  const impellerCutRing = new THREE.Mesh(
+    registry.track(new THREE.TorusGeometry(0.188, 0.011, 10, 32)),
+    impellerCutMat,
+  );
+  impellerCutRing.rotation.x = Math.PI / 2;
+  impellerCutRing.position.y = 0.145;
+  impellerGroup.add(impellerCutRing);
+
   // Plunging Z-Axis High-Speed Spindle Quill
   const spindleHeadGroup = new THREE.Group();
   spindleHeadGroup.position.set(0, 1.68, 0);
@@ -1814,6 +1932,8 @@ export function buildSculptedCncCenter(
     spindleHeadGroup,
     spindleRotor,
     rotaryTable,
+    impellerGroup,
+    impellerCutMat,
     cncFlashGroup,
     cncFlashCore,
     cncFlashCone,
@@ -1896,21 +2016,46 @@ export function buildAtcAndGasStation(
   holderInst.instanceMatrix.needsUpdate = true;
   carouselWheel.add(holderInst);
 
-  // 2. Twin Lathe-Turned High-Pressure Argon/He Laser Shielding Gas Cylinders (right rear bay)
+  // 2. Three High-Pressure Argon/He/Laser-Mix Cylinders w/ Brushed-Steel Bands, Brass Gauges & Cool Cyan Rim Fill
   const bottleProfile = [
     new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.15, 0.0),
-    new THREE.Vector2(0.15, 1.18),
-    new THREE.Vector2(0.14, 1.32),
-    new THREE.Vector2(0.09, 1.44),
-    new THREE.Vector2(0.04, 1.52),
-    new THREE.Vector2(0.04, 1.62),
-    new THREE.Vector2(0.0, 1.62),
+    new THREE.Vector2(0.155, 0.0),
+    new THREE.Vector2(0.155, 1.18),
+    new THREE.Vector2(0.144, 1.32),
+    new THREE.Vector2(0.094, 1.45),
+    new THREE.Vector2(0.044, 1.53),
+    new THREE.Vector2(0.044, 1.63),
+    new THREE.Vector2(0.0, 1.63),
   ];
   const bottleGeo = registry.track(
-    normalizeBoxUvs(new THREE.LatheGeometry(bottleProfile, 24), 1.8),
+    normalizeBoxUvs(new THREE.LatheGeometry(bottleProfile, 26), 1.8),
   );
-  const bottleInst = new THREE.InstancedMesh(bottleGeo, mats.gunmetalMat, 3);
+  const gasCylinderMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: 0x56657a,
+      map: mats.gunmetalMat.map,
+      normalMap: mats.gunmetalMat.normalMap,
+      roughnessMap: mats.gunmetalMat.roughnessMap,
+      metalness: 0.84,
+      roughness: 0.24,
+      emissive: new THREE.Color(0x0b2a3c),
+      emissiveIntensity: 0.48,
+    }),
+  );
+  gasCylinderMat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      /* glsl */ `
+        float cylRim = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.15);
+        gl_FragColor.rgb += vec3(0.16, 0.62, 0.92) * cylRim * 0.68;
+        #include <dithering_fragment>
+      `,
+    );
+  };
+  gasCylinderMat.customProgramCacheKey = () => 'aeroforge-cyan-rim-cylinder-v7';
+  gasCylinderMat.userData.tvtCustomShader = 'GasCylinderCyanRimGLSL';
+
+  const bottleInst = new THREE.InstancedMesh(bottleGeo, gasCylinderMat, 3);
   const bottlePositions: Array<[number, number]> = [
     [2.65, -2.55],
     [3.05, -2.55],
@@ -1927,17 +2072,79 @@ export function buildAtcAndGasStation(
   bottleInst.castShadow = true;
   group.add(bottleInst);
 
-  // Brass pressure regulator caps + safety chain rack
-  const valveGeo = registry.track(new THREE.TorusGeometry(0.055, 0.015, 12, 20));
-  const valveInst = new THREE.InstancedMesh(valveGeo, mats.bronzeFlangeMat, 3);
+  // Brushed-steel horizontal clamping bands (2 per cylinder -> 6 instances, 1 draw call) + wall cradle
+  const bandGeo = registry.track(new THREE.CylinderGeometry(0.162, 0.162, 0.055, 24, 1, true));
+  const bandInst = new THREE.InstancedMesh(bandGeo, mats.brushedAlumMat, 6);
+  let bandIdx = 0;
+  for (const [bx, bz] of bottlePositions) {
+    for (const by of [0.48, 1.06]) {
+      dummy.position.set(bx, by, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bandInst.setMatrixAt(bandIdx++, dummy.matrix);
+    }
+  }
+  bandInst.instanceMatrix.needsUpdate = true;
+  group.add(bandInst);
+
+  const wallCradle = new THREE.Mesh(
+    registry.track(new THREE.BoxGeometry(1.18, 0.08, 0.14)),
+    mats.brushedAlumMat,
+  );
+  wallCradle.position.set(3.05, 1.06, -2.68);
+  group.add(wallCradle);
+
+  // Cool cyan telemetry manifold rim bar behind bottle shoulders
+  const cyanManifoldBar = new THREE.Mesh(
+    registry.track(new THREE.BoxGeometry(1.12, 0.045, 0.045)),
+    registry.track(new THREE.MeshBasicMaterial({ color: 0x38bdf8 })),
+  );
+  cyanManifoldBar.position.set(3.05, 1.46, -2.38);
+  group.add(cyanManifoldBar);
+
+  // Sculpted brass regulator stems + dual-dial brass valve pressure gauges
+  const valveStemGeo = registry.track(new THREE.CylinderGeometry(0.032, 0.038, 0.14, 14));
+  const valveStemInst = new THREE.InstancedMesh(valveStemGeo, mats.bronzeFlangeMat, 3);
+  const valveWheelGeo = registry.track(new THREE.TorusGeometry(0.058, 0.015, 12, 20));
+  const valveInst = new THREE.InstancedMesh(valveWheelGeo, mats.bronzeFlangeMat, 3);
+  const gaugeBodyGeo = registry.track(new THREE.CylinderGeometry(0.046, 0.046, 0.032, 18));
+  gaugeBodyGeo.rotateX(Math.PI / 2);
+  const gaugeBodyInst = new THREE.InstancedMesh(gaugeBodyGeo, mats.bronzeFlangeMat, 6);
+  const gaugeDialGeo = registry.track(new THREE.CircleGeometry(0.036, 18));
+  const gaugeDialMat = registry.track(new THREE.MeshBasicMaterial({ color: 0xe0f2fe }));
+  const gaugeDialInst = new THREE.InstancedMesh(gaugeDialGeo, gaugeDialMat, 6);
+
+  let gIdx = 0;
   bottlePositions.forEach(([bx, bz], idx) => {
-    dummy.position.set(bx, 1.67, bz);
+    dummy.position.set(bx, 1.71, bz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    valveStemInst.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(bx, 1.79, bz);
     dummy.rotation.set(Math.PI / 2, 0, 0);
     dummy.updateMatrix();
     valveInst.setMatrixAt(idx, dummy.matrix);
+
+    for (const gxOff of [-0.052, 0.052]) {
+      dummy.position.set(bx + gxOff, 1.72, bz + 0.075);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      gaugeBodyInst.setMatrixAt(gIdx, dummy.matrix);
+
+      dummy.position.set(bx + gxOff, 1.72, bz + 0.093);
+      dummy.updateMatrix();
+      gaugeDialInst.setMatrixAt(gIdx, dummy.matrix);
+      gIdx += 1;
+    }
   });
+  valveStemInst.instanceMatrix.needsUpdate = true;
   valveInst.instanceMatrix.needsUpdate = true;
-  group.add(valveInst);
+  gaugeBodyInst.instanceMatrix.needsUpdate = true;
+  gaugeDialInst.instanceMatrix.needsUpdate = true;
+  group.add(valveStemInst, valveInst, gaugeBodyInst, gaugeDialInst);
 
   // 3. Aerospace Finished-Parts Staging Rack (left rear bay: 12 instanced lathe-turned turbine housings!)
   const rackX = -4.65;
