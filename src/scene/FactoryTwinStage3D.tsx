@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   ClinicalDaylightPMREM,
@@ -16,6 +16,20 @@ import {
   type StudioPmremRig,
 } from '../graphics';
 import { CAMERA_PRESETS } from '../data/factoryCatalog';
+import {
+  createFactoryAudioFoley,
+  type FactoryAudioFoleyEngine,
+} from '../engines/factoryAudioFoley';
+import {
+  createInitialGuidedTourState,
+  getGuidedTourStopByIndex,
+  GUIDED_TOUR_STOPS,
+  jumpToGuidedTourStop,
+  stepGuidedTourInPlace,
+  toggleGuidedTour,
+  type GuidedTourState,
+  type GuidedTourStopId,
+} from '../engines/guidedTourDirector';
 import {
   applyMazePreset,
   clearFloorObstacles,
@@ -229,13 +243,67 @@ export function FactoryTwinStage3D({
   const [activityPhase, setActivityPhase] = useState<LivingActivityPhaseId>('pre-check');
   const [activityAutoCycle, setActivityAutoCycle] = useState<boolean>(false);
 
+  // Wave 19C Opt-In Procedural Web Audio Smart Factory Foley (STRICTLY MUTED BY DEFAULT!)
+  const audioFoleyRef = useRef<FactoryAudioFoleyEngine | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
+
+  // Wave 19C Guided Cinematic Camera Tour Director (4 aerospace smart-factory landmarks)
+  const tourRef = useRef<GuidedTourState | null>(null);
+  if (!tourRef.current) {
+    tourRef.current = createInitialGuidedTourState(false);
+  }
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopIndex, setTourStopIndex] = useState<number>(0);
+  const liveCameraPosRef = useRef<[number, number, number]>([3.65, 5.05, 10.25]);
+
+  useEffect(() => {
+    const foley = createFactoryAudioFoley({ attachLifecycleListeners: true });
+    audioFoleyRef.current = foley;
+    return () => {
+      foley.dispose();
+      audioFoleyRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioFoleyRef.current?.setSimPaused(simPaused);
+  }, [simPaused]);
+
+  const stopGuidedTourQuietly = useCallback(() => {
+    const cur = tourRef.current;
+    if (!cur || !cur.active) return;
+    cur.active = false;
+    startTransition(() => {
+      setTourActive(false);
+    });
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    const foley = audioFoleyRef.current;
+    if (!foley) return;
+    const nextOn = foley.toggle();
+    setSoundEnabled(nextOn);
+    if (nextOn) {
+      const phase = livingDirectorRef.current?.activePhase ?? 'pre-check';
+      if (phase === 'laser-qc') {
+        foley.triggerLaserQcPing();
+      } else if (phase === 'sign-off') {
+        foley.triggerEmeraldPassChime();
+      } else if (phase === 'machining') {
+        foley.triggerMachiningSpoolCue();
+      }
+    }
+  }, []);
+
   const handleSelectActivityPhase = useCallback((phaseId: LivingActivityPhaseId) => {
     const cur = livingDirectorRef.current;
     if (!cur) return;
     const next = selectLivingActivityPhase(cur, phaseId, { disableAutoCycle: true });
     livingDirectorRef.current = next;
-    setActivityPhase(next.activePhase);
-    setActivityAutoCycle(next.autoCycle);
+    startTransition(() => {
+      setActivityPhase(next.activePhase);
+      setActivityAutoCycle(next.autoCycle);
+    });
   }, []);
 
   const handleToggleActivityAutoCycle = useCallback(() => {
@@ -243,7 +311,72 @@ export function FactoryTwinStage3D({
     if (!cur) return;
     const next = toggleLivingActivityAutoCycle(cur);
     livingDirectorRef.current = next;
-    setActivityAutoCycle(next.autoCycle);
+    startTransition(() => {
+      setActivityAutoCycle(next.autoCycle);
+    });
+  }, []);
+
+  const handleToggleTour = useCallback(() => {
+    const cur = tourRef.current;
+    if (!cur) return;
+    const look = camControlRef.current.currentLook;
+    const next = toggleGuidedTour(cur, {
+      currentPos: liveCameraPosRef.current,
+      currentLook: [look.x, look.y, look.z],
+    });
+    tourRef.current = next;
+    if (next.active) {
+      setSelectedMachine(null);
+      camControlRef.current.isUserOrbiting = false;
+      const stop = getGuidedTourStopByIndex(next.stopIndex);
+      if (livingDirectorRef.current) {
+        livingDirectorRef.current = selectLivingActivityPhase(
+          livingDirectorRef.current,
+          stop.linkedPhase,
+          { disableAutoCycle: true },
+        );
+      }
+      startTransition(() => {
+        setTourActive(true);
+        setTourStopIndex(next.stopIndex);
+        setActivityPhase(stop.linkedPhase);
+        setActivityAutoCycle(false);
+      });
+    } else {
+      startTransition(() => {
+        setTourActive(false);
+      });
+    }
+  }, []);
+
+  const handleJumpTourStop = useCallback((stopId: GuidedTourStopId) => {
+    const cur = tourRef.current;
+    if (!cur) return;
+    const look = camControlRef.current.currentLook;
+    cur.pos[0] = liveCameraPosRef.current[0];
+    cur.pos[1] = liveCameraPosRef.current[1];
+    cur.pos[2] = liveCameraPosRef.current[2];
+    cur.look[0] = look.x;
+    cur.look[1] = look.y;
+    cur.look[2] = look.z;
+    const next = jumpToGuidedTourStop(cur, stopId);
+    tourRef.current = next;
+    setSelectedMachine(null);
+    camControlRef.current.isUserOrbiting = false;
+    const stop = getGuidedTourStopByIndex(next.stopIndex);
+    if (livingDirectorRef.current) {
+      livingDirectorRef.current = selectLivingActivityPhase(
+        livingDirectorRef.current,
+        stop.linkedPhase,
+        { disableAutoCycle: true },
+      );
+    }
+    startTransition(() => {
+      setTourActive(true);
+      setTourStopIndex(next.stopIndex);
+      setActivityPhase(stop.linkedPhase);
+      setActivityAutoCycle(false);
+    });
   }, []);
 
   // Discrete React HUD snapshot (updated ONLY on explicit user actions — zero rAF setState!)
@@ -269,20 +402,22 @@ export function FactoryTwinStage3D({
   const syncHudDiscrete = useCallback(() => {
     const s = simRef.current;
     if (!s) return;
-    setHud({
-      visionFrame: { ...s.latestVisionFrame },
-      passedCount: s.passedCount,
-      rejectedCount: s.rejectedCount,
-      scrapBinCount: s.scrapBinCount,
-      cncSpindleRpm: s.cncSpindleRpm,
-      cncCuttingActive: s.cncCuttingActive,
-      robotPhase: s.robotPhase,
-      obstacleCount: s.obstacles.size,
-      lastNodesExplored: s.lastNodesExplored,
-      lastReplanMs: s.lastReplanMs,
-      agvCollisions: s.agvCollisions,
-      agvs: [{ ...s.agvs[0] }, { ...s.agvs[1] }],
-      commandIkTarget: s.commandIkTarget ? { ...s.commandIkTarget } : null,
+    startTransition(() => {
+      setHud({
+        visionFrame: { ...s.latestVisionFrame },
+        passedCount: s.passedCount,
+        rejectedCount: s.rejectedCount,
+        scrapBinCount: s.scrapBinCount,
+        cncSpindleRpm: s.cncSpindleRpm,
+        cncCuttingActive: s.cncCuttingActive,
+        robotPhase: s.robotPhase,
+        obstacleCount: s.obstacles.size,
+        lastNodesExplored: s.lastNodesExplored,
+        lastReplanMs: s.lastReplanMs,
+        agvCollisions: s.agvCollisions,
+        agvs: [{ ...s.agvs[0] }, { ...s.agvs[1] }],
+        commandIkTarget: s.commandIkTarget ? { ...s.commandIkTarget } : null,
+      });
     });
   }, []);
 
@@ -337,42 +472,51 @@ export function FactoryTwinStage3D({
   });
 
   useEffect(() => {
+    stopGuidedTourQuietly();
     const spec = CAMERA_PRESETS.find((c) => c.id === cameraPreset) ?? CAMERA_PRESETS[0];
     camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
     camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
     camControlRef.current.isUserOrbiting = false;
-  }, [cameraPreset, resetSignal]);
+  }, [cameraPreset, resetSignal, stopGuidedTourQuietly]);
 
   useEffect(() => {
     lightingHandlerRef.current?.(bayLightingMode, cutawayActive);
   }, [bayLightingMode, cutawayActive]);
 
-  const focusCameraOnMachine = useCallback((id: InspectableMachineId) => {
-    const view = MACHINE_FOCUS_VIEWS[id];
-    camControlRef.current.targetPos.set(view.pos[0], view.pos[1], view.pos[2]);
-    camControlRef.current.targetLook.set(view.look[0], view.look[1], view.look[2]);
-    camControlRef.current.isUserOrbiting = false;
-  }, []);
+  const focusCameraOnMachine = useCallback(
+    (id: InspectableMachineId) => {
+      stopGuidedTourQuietly();
+      const view = MACHINE_FOCUS_VIEWS[id];
+      camControlRef.current.targetPos.set(view.pos[0], view.pos[1], view.pos[2]);
+      camControlRef.current.targetLook.set(view.look[0], view.look[1], view.look[2]);
+      camControlRef.current.isUserOrbiting = false;
+    },
+    [stopGuidedTourQuietly],
+  );
 
-  const handleModeSwitch = useCallback((nextMode: InteractiveFloorMode) => {
-    setFloorMode(nextMode);
-    if (nextMode === 'obstacle') {
-      setSelectedMachine(null);
-      camControlRef.current.targetPos.set(0.1, 8.6, 10.2);
-      camControlRef.current.targetLook.set(0.0, 0.2, 3.8);
-      camControlRef.current.isUserOrbiting = false;
-    } else if (nextMode === 'command-ik') {
-      setSelectedMachine(null);
-      camControlRef.current.targetPos.set(3.15, 3.55, 4.95);
-      camControlRef.current.targetLook.set(0.0, 0.92, 0.12);
-      camControlRef.current.isUserOrbiting = false;
-    } else {
-      const spec = CAMERA_PRESETS.find((c) => c.id === 'overview') ?? CAMERA_PRESETS[0];
-      camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
-      camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
-      camControlRef.current.isUserOrbiting = false;
-    }
-  }, []);
+  const handleModeSwitch = useCallback(
+    (nextMode: InteractiveFloorMode) => {
+      stopGuidedTourQuietly();
+      setFloorMode(nextMode);
+      if (nextMode === 'obstacle') {
+        setSelectedMachine(null);
+        camControlRef.current.targetPos.set(0.1, 8.6, 10.2);
+        camControlRef.current.targetLook.set(0.0, 0.2, 3.8);
+        camControlRef.current.isUserOrbiting = false;
+      } else if (nextMode === 'command-ik') {
+        setSelectedMachine(null);
+        camControlRef.current.targetPos.set(3.15, 3.55, 4.95);
+        camControlRef.current.targetLook.set(0.0, 0.92, 0.12);
+        camControlRef.current.isUserOrbiting = false;
+      } else {
+        const spec = CAMERA_PRESETS.find((c) => c.id === 'overview') ?? CAMERA_PRESETS[0];
+        camControlRef.current.targetPos.set(spec.position[0], spec.position[1], spec.position[2]);
+        camControlRef.current.targetLook.set(spec.target[0], spec.target[1], spec.target[2]);
+        camControlRef.current.isUserOrbiting = false;
+      }
+    },
+    [stopGuidedTourQuietly],
+  );
 
   const handleInjectDefect = useCallback(() => {
     const s = simRef.current;
@@ -1263,6 +1407,7 @@ export function FactoryTwinStage3D({
       if (isDragging) {
         const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
         if (moveDist > 4) {
+          stopGuidedTourQuietly();
           camControlRef.current.isUserOrbiting = true;
           const dx = e.clientX - lastX;
           const dy = e.clientY - lastY;
@@ -1410,6 +1555,8 @@ export function FactoryTwinStage3D({
 
     let lastAgvPathSig = '';
     let domStatusTimer = 0;
+    let lastRollerAngle = Number.NaN;
+    let lastTourWallMs = performance.now();
     const rollerDummy = new THREE.Object3D();
 
     const getMachineFloorCenter = (
@@ -1453,13 +1600,57 @@ export function FactoryTwinStage3D({
         lastAgvPathSig = pathSig;
       }
 
-      // B. Smooth camera preset glide
-      if (!camControlRef.current.isUserOrbiting) {
+      // B. Smooth camera preset glide OR Guided Cinematic Camera Tour
+      const nowTourMs = performance.now();
+      const rawTourWallSec = Math.min(0.18, Math.max(dt, (nowTourMs - lastTourWallMs) * 0.001));
+      lastTourWallMs = nowTourMs;
+
+      const tour = tourRef.current;
+      if (tour && tour.active && !camControlRef.current.isUserOrbiting) {
+        // Fixed-timestep substeps (<= 0.05s each, max 4 substeps) keep Tour gliding at real-time
+        // speed on paced SwiftShader AND buttery C2-smooth at 60 FPS on hardware GPUs (0 allocs!)
+        const substepBudget = s.simPaused ? 0 : rawTourWallSec;
+        const steps = substepBudget > 0 ? Math.min(4, Math.max(1, Math.ceil(substepBudget / 0.05))) : 0;
+        const stepDt = steps > 0 ? substepBudget / steps : 0;
+        let stopChanged = false;
+        let activeStop = getGuidedTourStopByIndex(tour.stopIndex);
+        for (let k = 0; k < steps; k += 1) {
+          const res = stepGuidedTourInPlace(tour, stepDt);
+          if (res.stopChanged) stopChanged = true;
+          activeStop = res.activeStop;
+        }
+
+        camControlRef.current.targetPos.set(tour.pos[0], tour.pos[1], tour.pos[2]);
+        camControlRef.current.targetLook.set(tour.look[0], tour.look[1], tour.look[2]);
+        camera.position.copy(camControlRef.current.targetPos);
+        camControlRef.current.currentLook.copy(camControlRef.current.targetLook);
+        camera.lookAt(camControlRef.current.currentLook);
+
+        if (stopChanged) {
+          const livingCur = livingDirectorRef.current;
+          if (livingCur) {
+            livingDirectorRef.current = selectLivingActivityPhase(
+              livingCur,
+              activeStop.linkedPhase,
+              { disableAutoCycle: true },
+            );
+          }
+          startTransition(() => {
+            setTourStopIndex(tour.stopIndex);
+            setActivityPhase(activeStop.linkedPhase);
+            setActivityAutoCycle(false);
+          });
+        }
+      } else if (!camControlRef.current.isUserOrbiting) {
         const alpha = dampFactor(5.5, dt);
         camera.position.lerp(camControlRef.current.targetPos, alpha);
         camControlRef.current.currentLook.lerp(camControlRef.current.targetLook, alpha);
         camera.lookAt(camControlRef.current.currentLook);
       }
+
+      liveCameraPosRef.current[0] = camera.position.x;
+      liveCameraPosRef.current[1] = camera.position.y;
+      liveCameraPosRef.current[2] = camera.position.z;
 
       // C. Drive 6-Axis KR-60 Robot Kinematics + PlasmaSparkArcGLSL Weld Arc
       const a = sim.robotAngles;
@@ -1488,11 +1679,23 @@ export function FactoryTwinStage3D({
       if (livingDir && simDt > 0) {
         const { phaseChanged } = stepLivingActivityInPlace(livingDir, simDt);
         if (phaseChanged) {
-          setActivityPhase(livingDir.activePhase);
+          startTransition(() => {
+            setActivityPhase(livingDir.activePhase);
+          });
         }
       }
       const spindleBoost = livingDir ? livingDir.spindleSpeedMultiplier : 1.0;
       const thermalPhaseBoost = livingDir ? livingDir.thermalHaloLevel : 0;
+
+      // Feed opt-in procedural Web Audio Smart Factory Foley (no-op when muted/silenced!)
+      if (livingDir) {
+        audioFoleyRef.current?.updateTelemetry(
+          livingDir.activePhase,
+          spindleBoost,
+          sim.cncCuttingActive,
+          elapsed,
+        );
+      }
 
       const isOverheat = s.activeFaults['spindle-overheat'] || s.activeFaults['bearing-crack'];
       const vibAmp = s.activeFaults['bearing-crack'] ? 0.024 : s.activeFaults['spindle-overheat'] ? 0.01 : 0;
@@ -1561,15 +1764,18 @@ export function FactoryTwinStage3D({
       );
       qaBeaconMat.color.setHex(qaAlert ? (blinkFast ? 0xef4444 : 0x7f1d1d) : 0x10b981);
 
-      // F. Spin 28 Instanced Conveyor Rollers + Pneumatic Reject Ram
-      for (let i = 0; i < rollerCount; i += 1) {
-        rollerDummy.position.set(rollerXs[i], 0.76, 0);
-        rollerDummy.rotation.set(0, 0, -sim.rollerAngleRad);
-        rollerDummy.scale.set(1, 1, 1);
-        rollerDummy.updateMatrix();
-        rollerInst.setMatrixAt(i, rollerDummy.matrix);
+      // F. Spin 28 Instanced Conveyor Rollers + Pneumatic Reject Ram (skip GPU upload if static)
+      if (sim.rollerAngleRad !== lastRollerAngle) {
+        lastRollerAngle = sim.rollerAngleRad;
+        for (let i = 0; i < rollerCount; i += 1) {
+          rollerDummy.position.set(rollerXs[i], 0.76, 0);
+          rollerDummy.rotation.set(0, 0, -sim.rollerAngleRad);
+          rollerDummy.scale.set(1, 1, 1);
+          rollerDummy.updateMatrix();
+          rollerInst.setMatrixAt(i, rollerDummy.matrix);
+        }
+        rollerInst.instanceMatrix.needsUpdate = true;
       }
-      rollerInst.instanceMatrix.needsUpdate = true;
 
       rejectRamGroup.position.z = qaZ + 0.44 - sim.rejectPistonExtension01 * 0.68;
       rejectBeaconMat.color.setHex(
@@ -1858,7 +2064,9 @@ export function FactoryTwinStage3D({
       floorTex.dispose();
       runtime.dispose();
     };
-  }, [focusCameraOnMachine, syncHudDiscrete]);
+  }, [focusCameraOnMachine, stopGuidedTourQuietly, syncHudDiscrete]);
+
+  const activeTourStop = getGuidedTourStopByIndex(tourStopIndex);
 
   if (webglFailed) {
     return (
@@ -2009,6 +2217,85 @@ export function FactoryTwinStage3D({
             </button>
           )}
 
+          <button
+            type="button"
+            data-testid="stage-tour-toggle-btn"
+            aria-pressed={tourActive}
+            onClick={handleToggleTour}
+            title={
+              lang === 'vi'
+                ? 'Tham quan camera điện ảnh 4 điểm nhấn phân xưởng'
+                : 'Guided cinematic camera tour across 4 factory landmarks'
+            }
+            className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer whitespace-nowrap ${
+              tourActive
+                ? 'border-[#f59e0b] bg-[#f59e0b] text-[#111317]'
+                : 'border-white/15 bg-[#14171d]/92 text-[#d1d5db] hover:border-[#f59e0b]/70 hover:text-white'
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              className="h-3 w-3 shrink-0"
+              aria-hidden="true"
+            >
+              <circle cx="5" cy="18" r="2.5" />
+              <circle cx="19" cy="6" r="2.5" />
+              <path d="M7.2 16.5C11 14 13 10 16.8 7.5" strokeLinecap="round" />
+            </svg>
+            <span>
+              {tourActive
+                ? `${lang === 'vi' ? 'Tour' : 'Tour'} ${activeTourStop.code}`
+                : lang === 'vi'
+                  ? 'Tham Quan'
+                  : 'Tour'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="stage-sound-toggle-btn"
+            aria-pressed={soundEnabled}
+            onClick={handleToggleSound}
+            title={
+              lang === 'vi'
+                ? 'Bật/Tắt âm thanh xưởng Web Audio (mặc định tắt)'
+                : 'Toggle procedural Web Audio smart factory foley (muted by default)'
+            }
+            className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors cursor-pointer whitespace-nowrap ${
+              soundEnabled
+                ? 'border-[#10b981] bg-[#10b981] text-[#04150e]'
+                : 'border-white/15 bg-[#14171d]/92 text-[#d1d5db] hover:border-[#10b981]/70 hover:text-white'
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              className="h-3 w-3 shrink-0"
+              aria-hidden="true"
+            >
+              <path d="M11 5 6 9H3v6h3l5 4V5Z" strokeLinejoin="round" />
+              {soundEnabled ? (
+                <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" strokeLinecap="round" />
+              ) : (
+                <path d="m16 9 5 6m0-6-5 6" strokeLinecap="round" />
+              )}
+            </svg>
+            <span>
+              {lang === 'vi'
+                ? soundEnabled
+                  ? 'Âm: BẬT'
+                  : 'Âm: TẮT'
+                : soundEnabled
+                  ? 'Sound: ON'
+                  : 'Sound: OFF'}
+            </span>
+          </button>
+
           <div
             className="hidden items-center rounded-[4px] border border-white/15 bg-[#14171d]/92 font-mono-tech text-[10px] font-bold text-[#e5e7eb] sm:inline-flex"
             role="group"
@@ -2042,7 +2329,7 @@ export function FactoryTwinStage3D({
             data-testid="stage-shader-inspector-btn"
             aria-pressed={inspectorOpen}
             onClick={handleToggleShaderInspector}
-            className={`hidden rounded-[4px] border px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors sm:inline-flex cursor-pointer ${
+            className={`hidden rounded-[4px] border px-2 py-1 font-mono-tech text-[9.5px] font-bold uppercase transition-colors xl:inline-flex cursor-pointer ${
               inspectorOpen
                 ? 'border-[#38bdf8] bg-[#38bdf8] text-[#061320]'
                 : 'border-white/15 bg-[#14171d]/92 text-[#d1d5db] hover:border-[#38bdf8]/70 hover:text-white'
@@ -2053,13 +2340,51 @@ export function FactoryTwinStage3D({
 
           <div
             data-testid="stage-fps-pill"
-            className="hidden items-center gap-1.5 rounded-[4px] border border-white/15 bg-[#14171d]/92 px-2 py-1 font-mono-tech text-[9.5px] font-bold text-[#e5e7eb] sm:inline-flex"
+            className="hidden items-center gap-1.5 rounded-[4px] border border-white/15 bg-[#14171d]/92 px-2 py-1 font-mono-tech text-[9.5px] font-bold text-[#e5e7eb] md:inline-flex"
           >
             <span className="h-1.5 w-1.5 rounded-full bg-[#10b981]" />
             <span ref={fpsBadgeTextRef}>60 FPS · 1.4ms | GPU</span>
           </div>
         </div>
       </div>
+
+      {/* WAVE 19C GUIDED CINEMATIC TOUR CAPTION STRIP (VISIBLE ONLY WHILE TOUR IS ACTIVE) */}
+      {tourActive && (
+        <div
+          data-testid="guided-tour-caption"
+          className="pointer-events-auto absolute right-2.5 top-12 z-20 flex max-w-[calc(100%-20px)] flex-wrap items-center gap-2 rounded-[5px] border border-[#f59e0b]/65 bg-[#14171d]/95 px-2.5 py-1.5 font-mono-tech text-[9.5px] text-[#f4f6f9] shadow-[0_6px_18px_rgba(0,0,0,0.5)]"
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#f59e0b]" aria-hidden="true" />
+          <span className="font-bold uppercase text-[#fbbf24]">
+            {lang === 'vi' ? 'TOUR' : 'TOUR'} {activeTourStop.code}
+          </span>
+          <span className="font-semibold text-[#f4f6f9]">
+            {lang === 'vi' ? activeTourStop.labelVi : activeTourStop.labelEn}
+          </span>
+          <div className="ml-1 flex items-center gap-1" role="group" aria-label="Tour stops">
+            {GUIDED_TOUR_STOPS.map((stop, idx) => {
+              const current = idx === tourStopIndex;
+              return (
+                <button
+                  key={stop.id}
+                  type="button"
+                  data-testid={`tour-stop-${stop.id}`}
+                  aria-pressed={current}
+                  title={lang === 'vi' ? stop.labelVi : stop.labelEn}
+                  onClick={() => handleJumpTourStop(stop.id)}
+                  className={`h-4 min-w-4 rounded-[2px] border px-1 text-[8.5px] font-bold transition-colors cursor-pointer ${
+                    current
+                      ? 'border-[#f59e0b] bg-[#f59e0b] text-[#111317]'
+                      : 'border-white/20 bg-white/5 text-[#c2c9d6] hover:border-[#f59e0b]/70 hover:text-white'
+                  }`}
+                >
+                  {stop.stepNumber}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* ON-DEMAND AI OPTICAL VISION INSPECTOR PIP (CLOSED BY DEFAULT ON HERO!) */}
       <VisionInspectorPip

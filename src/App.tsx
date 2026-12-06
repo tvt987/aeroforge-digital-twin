@@ -67,11 +67,6 @@ import type {
   RobotControlMode,
   ThemeMode,
 } from './types/factory';
-import {
-  buildDigitalTwinSnapshotJson,
-  buildTelemetryCsv,
-  triggerTextDownload,
-} from './utils/exportDossier';
 import { resolveStudioShortcutAction } from './utils/studioMotion';
 
 const FactoryTwinStage3D = lazy(() => import('./scene/FactoryTwinStage3D'));
@@ -79,6 +74,7 @@ const BelowFoldWorkbench = lazy(() => import('./components/BelowFoldWorkbench'))
 const EnterpriseLicenseModal = lazy(() => import('./components/EnterpriseLicenseModal'));
 const loadProjectDocsDrawer = () => import('./components/ProjectDocsDrawer');
 const ProjectDocsDrawer = lazy(loadProjectDocsDrawer);
+const loadExportDossier = () => import('./utils/exportDossier');
 
 type ScadaModuleId =
   | 'factory-stage'
@@ -178,36 +174,53 @@ export function App() {
     );
   }, [licenseModalOpen, shortcutsOpen, docsOpen]);
 
-  // Desktop-only idle prefetch after initial paint so opening Docs is instant (<16ms)
-  useEffect(() => {
-    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
-    const id = window.setTimeout(() => {
-      void loadProjectDocsDrawer();
-    }, 350);
-    return () => window.clearTimeout(id);
-  }, []);
-
-  // Mount single `workbench-deep` chunk smoothly when user scrolls near below-the-fold
+  // Mount single `workbench-deep` chunk strictly after user scrolls below fold (0 KB fetched at y=0!)
   useEffect(() => {
     if (workbenchMounted) return;
     const el = belowFoldSentinelRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setWorkbenchMounted(true);
-          io.disconnect();
-        }
-      },
-      { rootMargin: '240px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+    if (!el || typeof window === 'undefined') return;
+
+    const triggerMount = () => {
+      if (window.scrollY < 48) return;
+      startTransition(() => {
+        setWorkbenchMounted(true);
+      });
+    };
+
+    const onScroll = () => {
+      if (window.scrollY >= 48) {
+        triggerMount();
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting && window.scrollY >= 48) {
+            triggerMount();
+            io?.disconnect();
+          }
+        },
+        { rootMargin: '120px 0px', threshold: 0.01 },
+      );
+      io.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      io?.disconnect();
+    };
   }, [workbenchMounted]);
 
+  const deferredFaults = useDeferredValue(activeFaults);
+  const deferredGcodeWaypoints = useDeferredValue(gcodeWaypoints);
+  const deferredGcodeElapsedSec = useDeferredValue(gcodeElapsedSec);
+
   const gcodeValidation = useMemo(
-    () => validateGCodeProgram(gcodeWaypoints),
-    [gcodeWaypoints],
+    () => validateGCodeProgram(deferredGcodeWaypoints),
+    [deferredGcodeWaypoints],
   );
 
   useEffect(() => {
@@ -221,19 +234,21 @@ export function App() {
     if (!gcodePlaying || simPaused) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
-      setGcodeElapsedSec((prev) => prev + 0.16);
+      startTransition(() => {
+        setGcodeElapsedSec((prev) => prev + 0.16);
+      });
     }, 160);
     return () => window.clearInterval(id);
   }, [gcodePlaying, simPaused]);
 
   const autoSample = useMemo(() => {
-    const cyclePeriodSec = activeFaults['grid-sag'] ? 14.5 : 9.5;
+    const cyclePeriodSec = deferredFaults['grid-sag'] ? 14.5 : 9.5;
     return sampleAutoCycle(simSec / cyclePeriodSec);
-  }, [simSec, activeFaults]);
+  }, [simSec, deferredFaults]);
 
   const gcodeSample = useMemo(
-    () => sampleGCodeProgram(gcodeWaypoints, gcodeElapsedSec, gcodeValidation),
-    [gcodeWaypoints, gcodeElapsedSec, gcodeValidation],
+    () => sampleGCodeProgram(deferredGcodeWaypoints, deferredGcodeElapsedSec, gcodeValidation),
+    [deferredGcodeWaypoints, deferredGcodeElapsedSec, gcodeValidation],
   );
 
   const effectiveAngles =
@@ -250,41 +265,42 @@ export function App() {
         ? gcodeSample.isWelding
         : manualWelding;
 
+  const deferredAngles = useDeferredValue(effectiveAngles);
   const fk = useMemo(
     () =>
       computeForwardKinematics(
-        effectiveAngles,
+        deferredAngles,
         robotMode === 'auto' ? autoSample.payloadKg : 16,
       ),
-    [effectiveAngles, robotMode, autoSample.payloadKg],
+    [deferredAngles, robotMode, autoSample.payloadKg],
   );
 
   const telemetry = useMemo(
-    () => computeOeeTelemetry(activeFaults, qaPassed, qaRejected),
-    [activeFaults],
+    () => computeOeeTelemetry(deferredFaults, qaPassed, qaRejected),
+    [deferredFaults],
   );
 
-  const fft = useMemo(() => computeVibrationFft(activeFaults, 1.5), [activeFaults]);
+  const fft = useMemo(() => computeVibrationFft(deferredFaults, 1.5), [deferredFaults]);
 
   const rul = useMemo(
-    () => computeWeibullRul(activeFaults, fft.rmsVelocityMmS, telemetry.spindleTempC),
-    [activeFaults, fft.rmsVelocityMmS, telemetry.spindleTempC],
+    () => computeWeibullRul(deferredFaults, fft.rmsVelocityMmS, telemetry.spindleTempC),
+    [deferredFaults, fft.rmsVelocityMmS, telemetry.spindleTempC],
   );
 
   const workOrders = useMemo(
-    () => generateWorkOrders(activeFaults, telemetry, fft, rul),
-    [activeFaults, telemetry, fft, rul],
+    () => generateWorkOrders(deferredFaults, telemetry, fft, rul),
+    [deferredFaults, telemetry, fft, rul],
   );
 
   const agvFleet = useMemo(
-    () => computeAgvFleetTelemetry(activeFaults, simSec),
-    [activeFaults],
+    () => computeAgvFleetTelemetry(deferredFaults, simSec),
+    [deferredFaults],
   );
 
   const faultEnergyPenaltyKw =
-    (activeFaults['grid-sag'] ? 42 : 0) +
-    (activeFaults['spindle-overheat'] ? 24 : 0) +
-    (activeFaults['bearing-crack'] ? 18 : 0);
+    (deferredFaults['grid-sag'] ? 42 : 0) +
+    (deferredFaults['spindle-overheat'] ? 24 : 0) +
+    (deferredFaults['bearing-crack'] ? 18 : 0);
 
   const deferredEnergyInput = useDeferredValue(energyInput);
   const energyResult = useMemo(
@@ -320,9 +336,13 @@ export function App() {
   }, []);
 
   const handleNavigateModule = useCallback((id: ScadaModuleId) => {
-    setActiveModule(id);
+    startTransition(() => {
+      setActiveModule(id);
+      if (id !== 'factory-stage') {
+        setWorkbenchMounted(true);
+      }
+    });
     if (id !== 'factory-stage') {
-      setWorkbenchMounted(true);
       window.setTimeout(() => {
         document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 60);
@@ -375,15 +395,21 @@ export function App() {
   }, [handleNavigateModule, shortcutsOpen, docsOpen]);
 
   const handleToggleFault = useCallback((faultId: FaultId) => {
-    setActiveFaults((prev) => ({ ...prev, [faultId]: !prev[faultId] }));
+    startTransition(() => {
+      setActiveFaults((prev) => ({ ...prev, [faultId]: !prev[faultId] }));
+    });
   }, []);
 
   const handleSetFault = useCallback((faultId: FaultId, active: boolean) => {
-    setActiveFaults((prev) => ({ ...prev, [faultId]: active }));
+    startTransition(() => {
+      setActiveFaults((prev) => ({ ...prev, [faultId]: active }));
+    });
   }, []);
 
   const handleClearFaults = useCallback(() => {
-    setActiveFaults({ ...INITIAL_ACTIVE_FAULTS });
+    startTransition(() => {
+      setActiveFaults({ ...INITIAL_ACTIVE_FAULTS });
+    });
   }, []);
 
   const handleToggleThermal = useCallback(() => {
@@ -470,12 +496,14 @@ export function App() {
     energy: energyResult,
   });
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
+    const { buildTelemetryCsv, triggerTextDownload } = await loadExportDossier();
     const csv = buildTelemetryCsv(buildExportPayload());
     triggerTextDownload(csv, 'aeroforge-shift-telemetry.csv', 'text/csv;charset=utf-8');
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
+    const { buildDigitalTwinSnapshotJson, triggerTextDownload } = await loadExportDossier();
     const json = buildDigitalTwinSnapshotJson(buildExportPayload());
     triggerTextDownload(
       json,
@@ -1041,7 +1069,11 @@ export function App() {
               effectiveAngles={effectiveAngles}
               fk={fk}
               gcodeWaypoints={gcodeWaypoints}
-              onChangeWaypoints={setGcodeWaypoints}
+              onChangeWaypoints={(next) =>
+                startTransition(() => {
+                  setGcodeWaypoints(next);
+                })
+              }
               gcodeValidation={gcodeValidation}
               gcodePlaying={gcodePlaying}
               gcodeSample={gcodeSample}
@@ -1063,9 +1095,21 @@ export function App() {
                   setEnergyInput((prev) => ({ ...prev, ...patch }));
                 })
               }
-              onSpcSummaryChange={setSpcSummary}
-              onLineSummaryChange={setLineSummary}
-              onReliabilitySummaryChange={setReliabilitySummary}
+              onSpcSummaryChange={(next) =>
+                startTransition(() => {
+                  setSpcSummary(next);
+                })
+              }
+              onLineSummaryChange={(next) =>
+                startTransition(() => {
+                  setLineSummary(next);
+                })
+              }
+              onReliabilitySummaryChange={(next) =>
+                startTransition(() => {
+                  setReliabilitySummary(next);
+                })
+              }
             />
           </Suspense>
         ) : (
