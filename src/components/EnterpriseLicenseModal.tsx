@@ -45,7 +45,7 @@ export function EnterpriseLicenseModal({
   return (
     <div
       data-testid="enterprise-license-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/70 p-4 backdrop-blur-xs no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/70 p-4 no-print"
       role="dialog"
       aria-modal="true"
       aria-labelledby="enterprise-modal-title"

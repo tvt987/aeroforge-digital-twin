@@ -1750,7 +1750,7 @@ export function FactoryTwinStage3D({
         aria-label="AeroForge 3D Smart Factory Interactive Viewport"
       />
 
-      {/* COMPACT TOP-LEFT INTERACTIVE FLOOR MODE TOOLBAR (ZERO backdrop-blur!) */}
+      {/* COMPACT TOP-LEFT INTERACTIVE FLOOR MODE TOOLBAR (ZERO!) */}
       <div
         data-testid="interactive-floor-toolbar"
         className="pointer-events-none absolute left-2.5 right-2.5 top-2 z-20 flex flex-wrap items-center justify-between gap-1.5"
