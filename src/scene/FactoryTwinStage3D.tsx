@@ -79,6 +79,7 @@ import {
   buildSculptedAgvForklift,
   buildSculptedCncCenter,
   buildSculptedKr60Robot,
+  computeFabBayCutawayVisibility,
   createAeroForgeMaterialKit,
   createSculptedWorkpiecePair,
   type AeroForgeMaterialKit,
@@ -1365,6 +1366,7 @@ export function FactoryTwinStage3D({
     const rayHitPoint = new THREE.Vector3();
 
     let isDragging = false;
+    let isPanning = false;
     let pointerDownX = 0;
     let pointerDownY = 0;
     let lastX = 0;
@@ -1372,7 +1374,34 @@ export function FactoryTwinStage3D({
     let lastRaycastMs = 0;
     let localHoveredMachine: InspectableMachineId | null = null;
     let prevHoveredMachine: InspectableMachineId | null = null;
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let lastPinchDist = 0;
     const orbitScratchVec = new THREE.Vector3();
+    const panRightVec = new THREE.Vector3();
+    const panUpVec = new THREE.Vector3();
+    const panDeltaVec = new THREE.Vector3();
+
+    const applyBayCutaway = (cx: number, cy: number, cz: number) => {
+      const vis = computeFabBayCutawayVisibility(cx, cy, cz);
+      bayEnclosure.cutawayWings.backWallGroup.visible = vis.showBackWall;
+      bayEnclosure.cutawayWings.leftWallGroup.visible = vis.showLeftWall;
+      bayEnclosure.cutawayWings.rightWallGroup.visible = vis.showRightWall;
+      bayEnclosure.cutawayWings.overheadRigGroup.visible = vis.showOverheadRig;
+    };
+    applyBayCutaway(camera.position.x, camera.position.y, camera.position.z);
+
+    const applyCameraZoom = (deltaRadius: number) => {
+      stopGuidedTourQuietly();
+      camControlRef.current.isUserOrbiting = true;
+      orbitScratchVec.copy(camera.position).sub(camControlRef.current.currentLook);
+      const sp = camControlRef.current.spherical.setFromVector3(orbitScratchVec);
+      sp.radius = Math.min(18.0, Math.max(2.6, sp.radius + deltaRadius));
+      orbitScratchVec.setFromSpherical(sp);
+      camera.position.copy(camControlRef.current.currentLook).add(orbitScratchVec);
+      camera.lookAt(camControlRef.current.currentLook);
+      applyBayCutaway(camera.position.x, camera.position.y, camera.position.z);
+    };
+    zoomHandlerRef.current = applyCameraZoom;
 
     const updateNdc = (e: PointerEvent) => {
       const rect = cachedRect ?? (cachedRect = renderer.domElement.getBoundingClientRect());
@@ -1390,9 +1419,23 @@ export function FactoryTwinStage3D({
       return null;
     };
 
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        isDragging = false;
+        isPanning = false;
+        renderer.domElement.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
       isDragging = true;
+      isPanning = e.button === 2 || e.button === 1 || e.shiftKey;
       cachedRect = renderer.domElement.getBoundingClientRect();
       pointerDownX = e.clientX;
       pointerDownY = e.clientY;
@@ -1400,23 +1443,59 @@ export function FactoryTwinStage3D({
       lastY = e.clientY;
       orbitScratchVec.copy(camera.position).sub(camControlRef.current.currentLook);
       camControlRef.current.spherical.setFromVector3(orbitScratchVec);
+      renderer.domElement.style.cursor = 'grabbing';
       renderer.domElement.setPointerCapture(e.pointerId);
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (lastPinchDist > 0) {
+          applyCameraZoom((lastPinchDist - dist) * 0.025);
+        }
+        lastPinchDist = dist;
+        return;
+      }
+
       if (isDragging) {
         const moveDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
-        if (moveDist > 4) {
+        if (moveDist > 3) {
           stopGuidedTourQuietly();
           camControlRef.current.isUserOrbiting = true;
           const dx = e.clientX - lastX;
           const dy = e.clientY - lastY;
-          const sp = camControlRef.current.spherical;
-          sp.theta -= dx * 0.0062;
-          sp.phi = Math.min(Math.PI * 0.46, Math.max(0.18, sp.phi - dy * 0.0052));
-          orbitScratchVec.setFromSpherical(sp);
-          camera.position.copy(camControlRef.current.currentLook).add(orbitScratchVec);
-          camera.lookAt(camControlRef.current.currentLook);
+          if (isPanning) {
+            const panScale = camControlRef.current.spherical.radius * 0.0014;
+            panRightVec.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+            panUpVec.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+            panDeltaVec
+              .copy(panRightVec)
+              .multiplyScalar(-dx * panScale)
+              .addScaledVector(panUpVec, dy * panScale);
+            const look = camControlRef.current.currentLook;
+            const prevX = look.x;
+            const prevY = look.y;
+            const prevZ = look.z;
+            look.x = Math.max(-5.5, Math.min(5.5, look.x + panDeltaVec.x));
+            look.y = Math.max(0.25, Math.min(2.8, look.y + panDeltaVec.y));
+            look.z = Math.max(-3.0, Math.min(5.5, look.z + panDeltaVec.z));
+            camera.position.x += look.x - prevX;
+            camera.position.y += look.y - prevY;
+            camera.position.z += look.z - prevZ;
+            camera.lookAt(look);
+          } else {
+            const sp = camControlRef.current.spherical;
+            sp.theta -= dx * 0.0072;
+            sp.phi = Math.min(Math.PI * 0.48, Math.max(0.10, sp.phi - dy * 0.0060));
+            orbitScratchVec.setFromSpherical(sp);
+            camera.position.copy(camControlRef.current.currentLook).add(orbitScratchVec);
+            camera.lookAt(camControlRef.current.currentLook);
+          }
+          applyBayCutaway(camera.position.x, camera.position.y, camera.position.z);
         }
         lastX = e.clientX;
         lastY = e.clientY;
@@ -1469,15 +1548,22 @@ export function FactoryTwinStage3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) {
+        lastPinchDist = 0;
+      }
       const dragDist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
+      const wasPrimaryClick = isDragging && !isPanning && dragDist < 6;
       isDragging = false;
+      isPanning = false;
+      renderer.domElement.style.cursor = stateRef.current.floorMode === 'inspect' ? 'grab' : 'crosshair';
       try {
         renderer.domElement.releasePointerCapture(e.pointerId);
       } catch {
         // ignore if pointer was not captured
       }
 
-      if (dragDist < 6) {
+      if (wasPrimaryClick) {
         updateNdc(e);
         const mode = stateRef.current.floorMode;
         const sim = simRef.current;
@@ -1517,18 +1603,6 @@ export function FactoryTwinStage3D({
       }
     };
 
-    const applyCameraZoom = (deltaRadius: number) => {
-      camControlRef.current.isUserOrbiting = true;
-      const offset = camera.position.clone().sub(camControlRef.current.currentLook);
-      const sp = new THREE.Spherical().setFromVector3(offset);
-      sp.radius = Math.min(18.0, Math.max(2.8, sp.radius + deltaRadius));
-      camera.position
-        .copy(camControlRef.current.currentLook)
-        .add(new THREE.Vector3().setFromSpherical(sp));
-      camera.lookAt(camControlRef.current.currentLook);
-    };
-    zoomHandlerRef.current = applyCameraZoom;
-
     // Field-Hardening Rule 12: NEVER hijack bare mouse wheel over 3D canvas!
     // Bare wheel scrolls page natively; only Ctrl/Meta/Alt + Wheel zooms the 3D camera.
     const onWheel = (e: WheelEvent) => {
@@ -1543,6 +1617,7 @@ export function FactoryTwinStage3D({
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
     // Initial build of obstacles & A* routes
@@ -1651,6 +1726,7 @@ export function FactoryTwinStage3D({
       liveCameraPosRef.current[0] = camera.position.x;
       liveCameraPosRef.current[1] = camera.position.y;
       liveCameraPosRef.current[2] = camera.position.z;
+      applyBayCutaway(camera.position.x, camera.position.y, camera.position.z);
 
       // C. Drive 6-Axis KR-60 Robot Kinematics + PlasmaSparkArcGLSL Weld Arc
       const a = sim.robotAngles;
@@ -2059,6 +2135,7 @@ export function FactoryTwinStage3D({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('wheel', onWheel);
       for (const g of dynamicPathGeos) g.dispose();
       floorTex.dispose();
@@ -2084,7 +2161,7 @@ export function FactoryTwinStage3D({
       <div
         ref={containerRef}
         data-testid="factory-3d-stage"
-        className="h-full w-full select-none"
+        className="h-full w-full select-none touch-none"
         aria-label="AeroForge 3D Smart Factory Interactive Viewport"
       />
 
@@ -2297,7 +2374,7 @@ export function FactoryTwinStage3D({
           </button>
 
           <div
-            className="hidden items-center rounded-[4px] border border-white/15 bg-[#14171d]/92 font-mono-tech text-[10px] font-bold text-[#e5e7eb] sm:inline-flex"
+            className="inline-flex items-center rounded-[4px] border border-white/15 bg-[#14171d]/92 font-mono-tech text-[10px] font-bold text-[#e5e7eb]"
             role="group"
             aria-label="3D Camera Zoom Controls"
           >

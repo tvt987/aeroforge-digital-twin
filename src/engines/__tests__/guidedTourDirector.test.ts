@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeFabBayCutawayVisibility } from '../../scene/aeroforgeSceneBuilders';
 import {
   createInitialGuidedTourState,
   getGuidedTourStopByIndex,
@@ -132,5 +133,40 @@ describe('guidedTourDirector (Wave 19C Guided Cinematic Camera Tour)', () => {
     const stalled = stepGuidedTourInPlace(state, 10.0);
     expect(stalled.stopChanged).toBe(false);
     expect(state.totalElapsedSec).toBeCloseTo(0.05, 6);
+  });
+
+  it('hides near bay walls & overhead crane cleanly during 360 deg orbit & top-down views', () => {
+    // Default hero bay arrival keeps all 3 walls + overhead crane visible
+    const hero = computeFabBayCutawayVisibility(3.65, 5.05, 10.25);
+    expect(hero).toEqual({
+      showBackWall: true,
+      showLeftWall: true,
+      showRightWall: true,
+      showOverheadRig: true,
+    });
+
+    // Orbiting right past right concrete wall (x=+7.6) hides right wing while keeping left & back solid
+    const rightSide = computeFabBayCutawayVisibility(9.5, 4.2, 1.5);
+    expect(rightSide.showRightWall).toBe(false);
+    expect(rightSide.showLeftWall).toBe(true);
+    expect(rightSide.showBackWall).toBe(true);
+
+    // Orbiting left past left concrete wall (x=-7.6) hides left wing while keeping right & back solid
+    const leftSide = computeFabBayCutawayVisibility(-9.5, 4.2, 1.5);
+    expect(leftSide.showLeftWall).toBe(false);
+    expect(leftSide.showRightWall).toBe(true);
+    expect(leftSide.showBackWall).toBe(true);
+
+    // Orbiting behind rear concrete wall & mezzanine (z=-4.35) hides back wall & overhead crane girder cleanly
+    const rearSide = computeFabBayCutawayVisibility(0.0, 4.0, -8.5);
+    expect(rearSide.showBackWall).toBe(false);
+    expect(rearSide.showOverheadRig).toBe(false);
+    expect(rearSide.showLeftWall).toBe(true);
+    expect(rearSide.showRightWall).toBe(true);
+
+    // Top CAD view (y=13.6) hides overhead bridge crane & high-bay housings
+    const topCad = computeFabBayCutawayVisibility(0.1, 13.6, 2.2);
+    expect(topCad.showOverheadRig).toBe(false);
+    expect(topCad.showBackWall).toBe(true);
   });
 });

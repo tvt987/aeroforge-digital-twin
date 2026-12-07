@@ -563,6 +563,33 @@ export function createAeroForgeMaterialKit(
   };
 }
 
+export interface FabBayCutawayVisibility {
+  readonly showBackWall: boolean;
+  readonly showLeftWall: boolean;
+  readonly showRightWall: boolean;
+  readonly showOverheadRig: boolean;
+}
+
+/**
+ * Architectural one-way bay cutaway for the Aerospace Smart-Fab Bay enclosure:
+ * Hides whichever concrete wall, mezzanine, side runway, or overhead bridge crane
+ * sits between the camera and the central CNC/KR-60 cell so dragging 360° or
+ * viewing Top CAD NEVER puts an opaque wall in front of the user, while keeping
+ * all far-side walls solid and grounded.
+ */
+export function computeFabBayCutawayVisibility(
+  camX: number,
+  camY: number,
+  camZ: number,
+): FabBayCutawayVisibility {
+  return {
+    showBackWall: camZ > -2.4,
+    showLeftWall: camX > -4.6,
+    showRightWall: camX < 4.6,
+    showOverheadRig: camY < 6.8 && camZ > -2.4,
+  };
+}
+
 /**
  * Builds the Architectural Aerospace Smart-Fab Bay Enclosure:
  * - Board-formed concrete rear structural wall & steel side bays (zero floating void!)
@@ -570,6 +597,8 @@ export function createAeroForgeMaterialKit(
  * - Extruded I-beam columns with bolted baseplates (zero boxy primitives!)
  * - Overhead Warren bridge gantry crane with hoist trolley & 4000K high-bay LED luminaires
  * - Translucent polycarbonate safety glass enclosure & laser light-curtains
+ * - Split into 4 cutaway wings (backWallGroup, leftWallGroup, rightWallGroup, overheadRigGroup)
+ *   for effortless 360° wall-free camera orbiting!
  */
 export function buildAerospaceFabBayEnclosure(
   mats: AeroForgeMaterialKit,
@@ -579,9 +608,25 @@ export function buildAerospaceFabBayEnclosure(
   group: THREE.Group;
   volumetricShaftMat: THREE.ShaderMaterial;
   hoistTrolley: THREE.Group;
+  cutawayWings: {
+    backWallGroup: THREE.Group;
+    leftWallGroup: THREE.Group;
+    rightWallGroup: THREE.Group;
+    overheadRigGroup: THREE.Group;
+  };
 } {
   const group = new THREE.Group();
   group.name = 'aeroforge-fab-enclosure';
+
+  const backWallGroup = new THREE.Group();
+  backWallGroup.name = 'bay-cutaway-back-wall';
+  const leftWallGroup = new THREE.Group();
+  leftWallGroup.name = 'bay-cutaway-left-wall';
+  const rightWallGroup = new THREE.Group();
+  rightWallGroup.name = 'bay-cutaway-right-wall';
+  const overheadRigGroup = new THREE.Group();
+  overheadRigGroup.name = 'bay-cutaway-overhead-rig';
+  group.add(backWallGroup, leftWallGroup, rightWallGroup, overheadRigGroup);
 
   // 1. Rear Architectural Board-Formed Concrete Wall + Warm Dado Plinth
   const backWall = new THREE.Mesh(
@@ -590,7 +635,7 @@ export function buildAerospaceFabBayEnclosure(
   );
   backWall.position.set(0, 2.9, -4.35);
   backWall.receiveShadow = true;
-  group.add(backWall);
+  backWallGroup.add(backWall);
 
   // Rear dark anodized acoustic dado rail & safety amber stripe
   const backDado = new THREE.Mesh(
@@ -599,31 +644,28 @@ export function buildAerospaceFabBayEnclosure(
   );
   backDado.position.set(0, 0.675, -4.14);
   backDado.receiveShadow = true;
-  group.add(backDado);
+  backWallGroup.add(backDado);
 
   const amberDadoTrim = new THREE.Mesh(
     registry.track(new THREE.BoxGeometry(17.4, 0.08, 0.14)),
     mats.safetyAmberMat,
   );
   amberDadoTrim.position.set(0, 1.38, -4.14);
-  group.add(amberDadoTrim);
+  backWallGroup.add(amberDadoTrim);
 
   // Side architectural bay enclosure walls (left & right framing wings)
+  const sideWallGeo = registry.track(new THREE.BoxGeometry(0.32, 5.8, 12.6));
+  const sideDadoGeo = registry.track(new THREE.BoxGeometry(0.14, 1.35, 12.4));
   for (const sx of [-7.6, 7.6]) {
-    const sideWall = new THREE.Mesh(
-      registry.track(new THREE.BoxGeometry(0.32, 5.8, 12.6)),
-      mats.concreteWallMat,
-    );
+    const targetWing = sx < 0 ? leftWallGroup : rightWallGroup;
+    const sideWall = new THREE.Mesh(sideWallGeo, mats.concreteWallMat);
     sideWall.position.set(sx, 2.9, 1.8);
     sideWall.receiveShadow = true;
-    group.add(sideWall);
+    targetWing.add(sideWall);
 
-    const sideDado = new THREE.Mesh(
-      registry.track(new THREE.BoxGeometry(0.14, 1.35, 12.4)),
-      mats.darkSteelMat,
-    );
+    const sideDado = new THREE.Mesh(sideDadoGeo, mats.darkSteelMat);
     sideDado.position.set(sx + (sx < 0 ? 0.16 : -0.16), 0.675, 1.8);
-    group.add(sideDado);
+    targetWing.add(sideDado);
   }
 
   // 2. Elevated Mezzanine SCADA Engineering Control-Room Gallery (InteriorParallaxGLSL!)
@@ -632,23 +674,23 @@ export function buildAerospaceFabBayEnclosure(
     mats.gunmetalMat,
   );
   mezzSill.position.set(0, 3.05, -4.05);
-  group.add(mezzSill);
+  backWallGroup.add(mezzSill);
 
   const mezzGlass = new THREE.Mesh(
     registry.track(new THREE.PlaneGeometry(11.2, 1.72)),
     mats.mezzanineParallaxMat,
   );
   mezzGlass.position.set(0, 4.02, -4.12);
-  group.add(mezzGlass);
+  backWallGroup.add(mezzGlass);
 
   const mezzLintel = new THREE.Mesh(
     registry.track(new THREE.BoxGeometry(11.6, 0.2, 0.44)),
     mats.darkSteelMat,
   );
   mezzLintel.position.set(0, 4.96, -4.05);
-  group.add(mezzLintel);
+  backWallGroup.add(mezzLintel);
 
-  // 3. Extruded Steel I-Beam Structural Columns + Bolted Baseplates (Instanced!)
+  // 3. Extruded Steel I-Beam Structural Columns + Bolted Baseplates (Grouped by Cutaway Wing!)
   const iBeamShape = createIBeamShape(0.32, 0.34, 0.055, 0.06);
   const colGeo = registry.track(
     normalizeBoxUvs(
@@ -664,24 +706,22 @@ export function buildAerospaceFabBayEnclosure(
   );
   colGeo.rotateX(-Math.PI / 2);
 
-  const colPositions: Array<[number, number]> = [
+  const backColPositions: Array<[number, number]> = [
     [-6.6, -3.92],
     [-3.45, -3.92],
     [3.45, -3.92],
     [6.6, -3.92],
-    [-6.6, 1.4],
-    [6.6, 1.4],
   ];
-  const colInst = new THREE.InstancedMesh(colGeo, mats.darkSteelMat, colPositions.length);
+  const colInst = new THREE.InstancedMesh(colGeo, mats.darkSteelMat, backColPositions.length);
   colInst.castShadow = true;
   colInst.receiveShadow = true;
 
   const footGeo = registry.track(new THREE.CylinderGeometry(0.32, 0.38, 0.12, 8));
-  const footInst = new THREE.InstancedMesh(footGeo, mats.gunmetalMat, colPositions.length);
+  const footInst = new THREE.InstancedMesh(footGeo, mats.gunmetalMat, backColPositions.length);
   footInst.receiveShadow = true;
 
   const dummy = new THREE.Object3D();
-  colPositions.forEach(([cx, cz], idx) => {
+  backColPositions.forEach(([cx, cz], idx) => {
     dummy.position.set(cx, 0.06, cz);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
@@ -694,7 +734,22 @@ export function buildAerospaceFabBayEnclosure(
   });
   colInst.instanceMatrix.needsUpdate = true;
   footInst.instanceMatrix.needsUpdate = true;
-  group.add(colInst, footInst);
+  backWallGroup.add(colInst, footInst);
+
+  // Side I-Beam columns assigned to leftWallGroup & rightWallGroup so they cutaway seamlessly!
+  for (const [cx, cz, wing] of [
+    [-6.6, 1.4, leftWallGroup] as const,
+    [6.6, 1.4, rightWallGroup] as const,
+  ]) {
+    const sideCol = new THREE.Mesh(colGeo, mats.darkSteelMat);
+    sideCol.position.set(cx, 0.06, cz);
+    sideCol.castShadow = true;
+    sideCol.receiveShadow = true;
+    const sideFoot = new THREE.Mesh(footGeo, mats.gunmetalMat);
+    sideFoot.position.set(cx, 0.06, cz);
+    sideFoot.receiveShadow = true;
+    wing.add(sideCol, sideFoot);
+  }
 
   // 4. Overhead Sculpted Bridge Gantry Crane + Warren Truss + Hoist Trolley
   const runwayLeft = new THREE.Mesh(
@@ -702,14 +757,14 @@ export function buildAerospaceFabBayEnclosure(
     mats.darkSteelMat,
   );
   runwayLeft.position.set(-6.45, 4.75, 0.5);
-  group.add(runwayLeft);
+  leftWallGroup.add(runwayLeft);
 
   const runwayRight = new THREE.Mesh(
     registry.track(new THREE.BoxGeometry(0.28, 0.34, 9.6)),
     mats.darkSteelMat,
   );
   runwayRight.position.set(6.45, 4.75, 0.5);
-  group.add(runwayRight);
+  rightWallGroup.add(runwayRight);
 
   // Twin KUKA safety-amber bridge crane box-girders
   for (const gz of [-2.45, -1.95]) {
@@ -719,7 +774,7 @@ export function buildAerospaceFabBayEnclosure(
     );
     girder.position.set(0, 4.88, gz);
     girder.castShadow = true;
-    group.add(girder);
+    overheadRigGroup.add(girder);
   }
 
   // Instanced Warren truss diagonal struts along rear header
@@ -735,7 +790,7 @@ export function buildAerospaceFabBayEnclosure(
     strutInst.setMatrixAt(i, dummy.matrix);
   }
   strutInst.instanceMatrix.needsUpdate = true;
-  group.add(strutInst);
+  backWallGroup.add(strutInst);
 
   // Sculpted overhead crane hoist trolley
   const hoistTrolley = new THREE.Group();
@@ -752,7 +807,7 @@ export function buildAerospaceFabBayEnclosure(
   winchDrum.rotation.z = Math.PI / 2;
   winchDrum.position.y = -0.14;
   hoistTrolley.add(winchDrum);
-  group.add(hoistTrolley);
+  overheadRigGroup.add(hoistTrolley);
 
   // 5. Overhead High-Bay 4000K Warm-Industrial LED Luminaire Bars + Soft Fresnel Volumetric Dust Shader
   const ledBarMat = registry.track(new THREE.MeshBasicMaterial({ color: 0xfff3dc }));
@@ -836,7 +891,7 @@ export function buildAerospaceFabBayEnclosure(
   housingInst.instanceMatrix.needsUpdate = true;
   emitterInst.instanceMatrix.needsUpdate = true;
   coneInst.instanceMatrix.needsUpdate = true;
-  group.add(housingInst, emitterInst, coneInst);
+  overheadRigGroup.add(housingInst, emitterInst, coneInst);
 
   // 6. Overhead SCADA LED Telemetry Banner (+1.2 m elevated above CNC heatsink/shroud — Rule 13!)
   const bannerMat = registry.track(new THREE.MeshBasicMaterial({ map: bannerTex }));
@@ -845,20 +900,20 @@ export function buildAerospaceFabBayEnclosure(
     bannerMat,
   );
   bannerBoard.position.set(0.0, 3.58, -3.72);
-  group.add(bannerBoard);
+  backWallGroup.add(bannerBoard);
 
   const bannerFrame = new THREE.Mesh(
     registry.track(new THREE.BoxGeometry(5.68, 0.92, 0.06)),
     mats.darkSteelMat,
   );
   bannerFrame.position.set(0.0, 3.58, -3.76);
-  group.add(bannerFrame);
+  backWallGroup.add(bannerFrame);
 
   const hangerGeo = registry.track(new THREE.BoxGeometry(0.06, 0.98, 0.06));
   for (const hx of [-2.15, 2.15]) {
     const hanger = new THREE.Mesh(hangerGeo, mats.brushedAlumMat);
     hanger.position.set(hx, 4.46, -3.76);
-    group.add(hanger);
+    backWallGroup.add(hanger);
   }
 
   // 7. Translucent Polycarbonate Safety Enclosure Bollards + Volumetric Fresnel Light Curtain
@@ -908,7 +963,17 @@ export function buildAerospaceFabBayEnclosure(
   leftBarrier.position.set(-2.85, 0.52, -0.84);
   group.add(leftBarrier);
 
-  return { group, volumetricShaftMat, hoistTrolley };
+  return {
+    group,
+    volumetricShaftMat,
+    hoistTrolley,
+    cutawayWings: {
+      backWallGroup,
+      leftWallGroup,
+      rightWallGroup,
+      overheadRigGroup,
+    },
+  };
 }
 
 /**
